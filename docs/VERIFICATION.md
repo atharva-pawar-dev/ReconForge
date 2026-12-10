@@ -6,6 +6,8 @@ Verification was performed on Windows from the ReconForge workspace root. Python
 
 The application repository had no prior commits and 84 untracked project files at the start of this closure. All intended project files were reviewed before the workspace-only initial baseline commit; generated data, reports, caches, dependencies, and local tool binaries are ignored. The unrelated parent home-directory repository was not staged or modified.
 
+The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READINESS_LEDGER.md); [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) records residual constraints and [ENGINEERING_CHANGELOG.md](ENGINEERING_CHANGELOG.md) summarizes completed iterations.
+
 ## Release-gate matrix
 
 | Gate | Evidence | Status |

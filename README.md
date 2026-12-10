@@ -107,3 +107,6 @@ Benchmark report names include the tag and refuse to overwrite existing artifact
 - [System Architecture](docs/ARCHITECTURE.md) — Engine design, out-of-core execution, and material assumptions.
 - [Security & Data Handling](docs/SECURITY_AND_DATA_HANDLING.md) — Loopback isolation, allowlists, PII masking scope, and limitations.
 - [Verification Report](docs/VERIFICATION.md) — Exact commands executed, test counts, benchmark measurements, and environment gates.
+- [Production Readiness Ledger](docs/PRODUCTION_READINESS_LEDGER.md) — Current release gates, decision, and prioritized next steps.
+- [Known Limitations](docs/KNOWN_LIMITATIONS.md) — Deployment, security, dependency, and performance constraints.
+- [Engineering Changelog](docs/ENGINEERING_CHANGELOG.md) — Verified engineering iterations and baseline history.
