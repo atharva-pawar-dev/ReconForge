@@ -1,0 +1,60 @@
+# Virtual environments & dependencies
+.venv/
+venv/
+ENV/
+node_modules/
+.release-tools/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Frontend build & test outputs
+frontend/dist/
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+playwright-report/
+test-results/
+
+# Application runtime data, databases, runs, spill, and logs
+data/
+runs/
+logs/
+tmp/
+temp/
+spill/
+duckdb_recon_*/
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Generated reports & benchmark outputs
+benchmarks/results/
+benchmarks/tmp/
+File_code_optimized_results/
+*_Reconciliation_Report.xlsx
+Master_Batch_Summary.xlsx
+audit_certificate.html
+
+# Local settings & secrets
+.env
+.env.*
+!.env.example
+local_settings.json
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,20 @@
+services:
+  reconforge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: reconforge-local
+    # Publish ONLY to host loopback interface (never exposed to LAN/public network)
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      RECONFORGE_DATA_ROOT: /app/data
+      RECONFORGE_RUNS_ROOT: /app/runs
+      RECONFORGE_MAX_CONCURRENT_RUNS: "2"
+      RECONFORGE_WORKER_MEMORY: "2GB"
+    volumes:
+      - ./data:/app/data
+      - ./runs:/app/runs
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true

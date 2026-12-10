@@ -1,0 +1,4 @@
+TXN_ID|CUSTOMER_EMAIL|TXN_DATE|AMOUNT_USD|ACTIVE
+TX-00101|alice@example.org|2026-10-01|1500.00000000002|true
+TX-00102|bob.updated@example.org|2026-10-02|2400.50|false
+TX-00104|dave@example.org|2026-10-04|950.00|true
