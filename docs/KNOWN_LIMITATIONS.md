@@ -5,6 +5,7 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 ## Deployment and operations
 
 - ReconForge is designed for one local user and does not provide built-in authentication or multi-tenant isolation. Do not expose it to untrusted networks without an authenticated, TLS-protected deployment boundary and per-user storage isolation.
+- The Docker image's Uvicorn listener binds inside the container for port forwarding. The supported Compose configuration publishes only on host loopback; plain `docker run -p 8000:8000` can expose the unauthenticated API on every host interface. Use an explicit loopback mapping for local-only access.
 - Docker and Docker Compose are **not runtime-verified** in the current environment because Docker, Podman, and nerdctl are unavailable; WSL is also not installed, and the repository has no configured remote CI runner. Static Dockerfile review is not a substitute for an image build, health check, volume persistence, or shutdown test.
 - Clean provisioning on a completely empty Windows workstation has not been repeated during this closure; the already-installed Python environment and frontend dependencies were used for verification.
 - Backup/restore, disk-full handling, power loss, and forced process termination have not been comprehensively exercised.
@@ -14,7 +15,7 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 - PII masking is optional presentation redaction, not encryption, secure erasure, or input-file sanitization. Raw input remains on disk; when masking is disabled, raw discrepancy values are stored locally for investigation.
 - Explicit PII masking lists are operator-controlled. Sensitive columns with non-obvious names should be named explicitly.
 - Runtime external-network behavior is statically audited for covered modules, while package and browser downloads during setup require access to configured package mirrors.
-- Python dependencies are version-pinned but not locked with artifact hashes; dependency source provenance is not independently attested.
+- Python runtime and developer dependencies are installed from separate SHA-256 hash-locked files; verified Windows/Linux wheels matched the hashes. Dependency publisher identity and package-index provenance are not independently attested.
 
 ## Dependencies and compatibility
 

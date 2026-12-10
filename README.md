@@ -80,6 +80,9 @@ Both `cli.py` and `file_comp_optimized.py` invoke the exact same engine and pres
 ## Verification & Benchmarking
 
 ```powershell
+# Hash-verified full backend/test install for a fresh virtual environment (the Windows launcher installs this lock)
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-lock.txt
+
 # Backend unit, CLI, API, and security suites
 .\.venv\Scripts\python.exe -m pytest backend/tests -v
 
@@ -98,6 +101,10 @@ cd ..
 ```
 
 Benchmark report names include the tag and refuse to overwrite existing artifacts. Temporary generated datasets are kept under the ignored `benchmarks\tmp\` directory and removed unless `--keep-files` is supplied.
+
+Full backend/development pins are maintained in `requirements-pins.in`; `requirements-lock.txt` contains hashes for local use and testing. The Docker image uses the smaller runtime-only `requirements-runtime-lock.txt`, generated from `requirements-runtime.in` with the full pins as constraints. Both install paths enforce pip `--require-hashes`.
+
+For local Docker use, run `docker compose up --build`; the Compose port is bound only to host loopback. Do not use `docker run -p 8000:8000` for this unauthenticated service, as Docker normally publishes that port on all host interfaces. The image and Compose runtime have not yet been executed in this environment.
 
 ---
 

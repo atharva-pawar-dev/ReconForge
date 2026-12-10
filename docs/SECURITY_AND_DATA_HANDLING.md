@@ -5,6 +5,7 @@
 ReconForge is engineered as a **single-user, local-first workstation application** for enterprise migration engineers, QA leads, and data stewards running reconciliations on local files.
 
 - **No Built-In Multi-Tenant Authentication**: ReconForge relies on OS user-account isolation and loopback network binding (`127.0.0.1`). Do **not** expose the Uvicorn port (`0.0.0.0`) directly to untrusted corporate networks or the public internet without placing it behind an authenticated reverse proxy, TLS termination, and multi-user storage isolation.
+- **Container Port Publishing**: Use `docker compose up --build` for the supported local container deployment; Compose binds the host port to `127.0.0.1`. Do not publish with `docker run -p 8000:8000`, which normally binds every host interface and exposes the unauthenticated API. If direct Docker use is unavoidable for local-only access, publish explicitly as `-p 127.0.0.1:8000:8000`. Non-loopback access requires an authenticated deployment boundary and per-user storage isolation.
 
 ---
 
@@ -23,8 +24,8 @@ ReconForge is engineered as a **single-user, local-first workstation application
    - *Setup vs. Runtime Distinction*: Initial environment setup (`pip install`, `npm install`, `npx playwright install`) downloads packages from PyPI/npm/Playwright mirrors; once installed, all reconciliation workflows operate completely offline.
 
 ### Container Dependency Resolution
-- Docker resolves the runtime dependencies declared in `requirements.txt` against the exact package versions in `requirements-lock.txt`, avoiding unbounded upgrades during image builds.
-- The lock pins versions but does not include package hashes; it therefore does not independently verify the integrity or provenance of artifacts served by the configured package index. Docker image builds should use a trusted package source and this residual supply-chain limitation should be considered by release operators.
+- Docker installs the minimal `requirements-runtime-lock.txt` with pip `--require-hashes`; its exact runtime versions are maintained in `requirements-runtime.in`. The Windows launcher and developer/test environment use the full `requirements-lock.txt`, pinned in `requirements-pins.in`.
+- The runtime lock contains 24 packages and excludes pytest/httpx development tooling. Hash-enforced wheel downloads were verified for Windows CPython 3.11 and Linux manylinux x86_64 tags relevant to the Python 3.11 slim container base. This confirms downloaded package bytes match the lock's hashes, but does not independently attest package publisher identity or PyPI provenance. Docker image build/runtime remains unverified because no container engine is available.
 - The frontend toolchain was upgraded and verified under Node.js `v24.24.0` (minimum declared runtime `>=22.13.0`). `npm audit` and `npm audit --omit=dev` report zero vulnerabilities after upgrading Playwright, Vite, Vitest, and TypeScript ESLint. ESLint is pinned to `9.39.1` because the React Hooks lint plugin's declared peer range does not include ESLint 10.
 
 ---

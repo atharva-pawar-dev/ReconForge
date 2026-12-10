@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -134,6 +135,13 @@ def test_host_and_origin_guards_http_and_websocket(tmp_path: Path) -> None:
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/ws/runs/nonexistent", headers={"Origin": "https://evil.attacker.com"}):
                 pass
+
+
+def test_docker_compose_publishes_only_to_host_loopback() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "docker-compose.yml").read_text(encoding="utf-8"))
+
+    assert compose["services"]["reconforge"]["ports"] == ["127.0.0.1:8000:8000"]
 
 
 def test_static_zero_external_network_audit() -> None:

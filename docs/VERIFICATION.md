@@ -12,8 +12,8 @@ The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READIN
 
 | Gate | Evidence | Status |
 |---|---|---|
-| Python backend, CLI, API, integration, and security suites | `.\.venv\Scripts\python.exe -m pytest backend\tests -q` | **PASS** - 27 passed; one existing Starlette/httpx deprecation warning |
-| Focused security suite | `.\.venv\Scripts\python.exe -m pytest backend\tests\test_security.py -vv` | **PASS** - 4 passed: filesystem traversal/symlink escapes, artifact traversal/tampering, Host/Origin guards, and static outbound-network audit |
+| Python backend, CLI, API, integration, and security suites | `.\.venv\Scripts\python.exe -m pytest backend\tests -q` | **PASS** - 28 passed; one existing Starlette/httpx deprecation warning |
+| Focused security suite | `.\.venv\Scripts\python.exe -m pytest backend\tests\test_security.py -vv` | **PASS** - 5 passed: filesystem traversal/symlink escapes, artifact traversal/tampering, Host/Origin guards, loopback-only Docker Compose publication, and static outbound-network audit |
 | PII-as-primary-key regression | API regression plus pipeline regression exercise diff records, matched samples, summary JSON, HTML, Excel, and Parquet | **PASS** - masked primary-key values are not present in tested outputs |
 | Frontend clean dependency install | Node.js `v24.24.0`; `npm ci --no-audit --no-fund` | **PASS** |
 | Frontend TypeScript check | `npm run typecheck` | **PASS** |
@@ -24,12 +24,17 @@ The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READIN
 | Full frontend dependency audit | `npm audit` | **PASS** - 0 vulnerabilities (0 info, low, moderate, high, or critical) |
 | Frontend production dependency audit | `npm audit --omit=dev` | **PASS** - 0 vulnerabilities |
 | Node compatibility | Frontend declares `node >=22.13.0`; Node `24.24.0` passed all frontend checks | **PASS** |
+| Full Python/dev hash lock | `pip-compile --generate-hashes` from `requirements-pins.in`; `pip download --require-hashes` for Windows CPython 3.11 and Linux manylinux x86_64 | **PASS** - 35 exact package pins unchanged; 682 artifact hashes; Windows and Linux wheels matched |
+| Python clean locked install | `python -m pip install --require-hashes -r requirements-lock.txt` in a fresh Python 3.11 virtual environment; `pip check`; full suite using that interpreter | **PASS** - clean install, no broken requirements, 28 tests passed |
+| Minimal Python runtime lock | `pip-compile --generate-hashes` from `requirements-runtime.in` with `requirements-pins.in` constraints; hash-enforced Windows and Linux wheel downloads | **PASS** - 24 packages / 662 hashes; pytest/httpx development tooling excluded |
+| Minimal runtime install/startup | Fresh Python 3.11 venv, `pip install --require-hashes -r requirements-runtime-lock.txt`, `pip check`, then Uvicorn `/api/ready` smoke test | **PASS** - clean runtime environment reached ready and was stopped |
 | Windows launcher | Prebuilt-bundle startup with the available Node `18.17.0`; forced frontend rebuild with Node `24.24.0` | **PASS** - both startup checks reached readiness and stopped the server cleanly; Node 22.13+ is required only when rebuilding the frontend |
 | 250K-row benchmark | `benchmarks/results/benchmark_250000_seed42_release-closure-20261211T0140Z.json` | **PASS** - fresh run and accuracy assertions passed |
 | 1M-row benchmark | `benchmarks/results/benchmark_1000000_seed42_release-closure-20261211T0140Z.json` | **PASS** - fresh run and accuracy assertions passed |
 | Benchmark timing contract and artifact preservation | Both new JSON reports have identical `timings_seconds.total_seconds` and `throughput.elapsed_seconds`; previous fixed-name reports remain present | **PASS** |
 | Docker image / Compose runtime | Docker CLI is unavailable | **BLOCKED** - build and container runtime were not tested |
-| Docker dependency configuration | Dockerfile uses Node `24-alpine` for the frontend builder and constrains Python runtime packages with `requirements-lock.txt` | **PASS (static review only)** |
+| Docker dependency configuration | Dockerfile uses Node `24-alpine` for the frontend builder and installs the 24-package `requirements-runtime-lock.txt` with `--require-hashes` | **PASS (static review only)** |
+| Docker published-port boundary | Security regression test parses `docker-compose.yml` and asserts host-loopback-only port publishing | **PASS (static configuration check)** - manually publishing with `docker run -p 8000:8000` remains an unsupported, unsafe operator configuration |
 | Larger benchmark tiers, non-Windows environments, and multi-user deployment | No execution evidence in this closure | **NOT TESTED** |
 | Production readiness | This report establishes local test and audit results only; see residual limitations below | **NOT CERTIFIED** |
 
@@ -55,8 +60,9 @@ The implementation review covered audit-report HTML/XSS handling, filesystem all
 | Finding | Severity | Remediation / evidence |
 |---|---|---|
 | Configured PII columns used as primary keys bypassed masking in persisted diff keys and some presentation samples, including the Excel mismatch profile. | **MEDIUM - fixed** | Primary-key projections, matched samples, key examples, and PII-valued drift diagnostics now use the shared masking rules. API and end-to-end regression tests assert that raw values do not appear in the diff response, diff store, matched sample, summary JSON, HTML, Excel, or Parquet. |
+| The container listens on `0.0.0.0` without API authentication; a manually published Docker port can expose filesystem browsing, run controls, and artifacts beyond the local host. | **HIGH - deployment-dependent; mitigated for supported Compose use, not eliminated for arbitrary Docker publishing** | `docker-compose.yml` binds only to `127.0.0.1`; a security regression test asserts this boundary. Documentation warns against `docker run -p 8000:8000` and requires an authenticated deployment boundary for non-loopback access. Docker runtime behavior is still untested. |
 
-No additional exploitable issue was confirmed in the reviewed paths. The security regression suite covers traversal/symlink escapes, artifact download traversal/tampering, Host/Origin guards, and a static no-runtime-network audit. Spreadsheet formula-injection and HTML escaping protections remain covered by their existing tests.
+No other exploitable issue was confirmed in the reviewed paths. The security regression suite covers traversal/symlink escapes, artifact download traversal/tampering, Host/Origin guards, loopback-only Compose publication, and a static no-runtime-network audit. Spreadsheet formula-injection and HTML escaping protections remain covered by their existing tests.
 
 The initial dependency audit reported 19 frontend development/test findings (8 moderate, 9 high, 2 critical). Vite, Vitest, Playwright, and TypeScript ESLint were upgraded under Node 24; the final full and production npm audits both report zero vulnerabilities. ESLint is pinned to `9.39.1` because the React Hooks lint plugin's declared peer range excludes ESLint 10. npm currently marks ESLint 9 as no longer supported upstream; this maintenance caveat is disclosed rather than bypassing the plugin's peer contract.
 
@@ -65,9 +71,10 @@ The failed initial Playwright attempt was an environment prerequisite failure: t
 ## Residual limitations
 
 - Docker image build and Compose runtime remain **BLOCKED** because Docker is unavailable. The Dockerfile was inspected statically only.
+- Direct Docker port publishing without a loopback host address remains unsafe for this unauthenticated, single-user API; only the loopback-bound Compose configuration is the supported local container setup.
 - Python tests emit one Starlette warning recommending `httpx2`; it did not fail tests.
 - ESLint `9.39.1` is no longer supported upstream; upgrading to ESLint 10 remains dependent on compatible React Hooks lint plugin peer support.
-- The Python lock pins exact versions but does not include artifact hashes; package artifact provenance is not independently verified.
+- The Python lock includes artifact SHA-256 hashes, verified against Windows and Linux wheels; package publisher identity and package-index provenance are not independently attested.
 - The app is designed for one local user and has no built-in authentication. Do not expose it to an untrusted network without an authenticated deployment boundary and multi-user storage isolation.
 - PII masking is presentation redaction, not encryption or secure erasure. Explicitly configured columns take precedence; unusual sensitive column names must be configured by operators.
 - No benchmark above 1,000,000 rows per side, no non-Windows host, and no multi-user or production deployment were tested. This evidence does not certify production readiness.

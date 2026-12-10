@@ -116,9 +116,12 @@ if (-not (Test-Path $VenvPython)) {
 
 & $VenvPython -c "import duckdb, fastapi, uvicorn, pydantic, openpyxl, yaml" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    $ReqFile = if (Test-Path (Join-Path $RepoRoot "requirements-lock.txt")) { "requirements-lock.txt" } else { "requirements.txt" }
-    Write-Host "[ReconForge] Installing backend dependencies from $ReqFile..." -ForegroundColor Cyan
-    & $VenvPython -m pip install -r (Join-Path $RepoRoot $ReqFile)
+    $LockFile = Join-Path $RepoRoot "requirements-lock.txt"
+    if (-not (Test-Path $LockFile)) {
+        throw "Hash-locked backend requirements are missing: $LockFile"
+    }
+    Write-Host "[ReconForge] Installing hash-verified backend dependencies..." -ForegroundColor Cyan
+    & $VenvPython -m pip install --require-hashes -r $LockFile
     if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit code $LASTEXITCODE)." }
 }
 

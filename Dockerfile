@@ -23,8 +23,8 @@ RUN groupadd -r reconforge && useradd -r -g reconforge -d /app reconforge \
     && mkdir -p /app/data /app/runs /app/logs \
     && chown -R reconforge:reconforge /app
 
-COPY requirements.txt requirements-lock.txt ./
-RUN pip install --no-cache-dir --constraint requirements-lock.txt -r requirements.txt
+COPY requirements-runtime-lock.txt ./
+RUN pip install --no-cache-dir --require-hashes -r requirements-runtime-lock.txt
 
 COPY backend/ ./backend/
 COPY cli.py file_comp_optimized.py ./
