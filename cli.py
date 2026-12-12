@@ -8,7 +8,10 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+
+from backend.app.backup import BackupValidationError, create_backup, restore_backup
 
 from backend.recon_engine import (
     DEFAULT_BATCH_JOBS,
@@ -149,6 +152,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--generate-demo", help="generate deterministic 8-feed migration chaos demo into the given directory and exit")
     ap.add_argument("--demo-seed", type=int, default=42, help="seed for --generate-demo (default: 42)")
     ap.add_argument("--cleanup-older-than-days", type=float, help="delete ReconForge-owned run folders under --out older than N days")
+    ap.add_argument("--backup", help="create a verified .tar.gz backup of SQLite metadata, profiles, and run artifacts")
+    ap.add_argument("--restore", help="restore and verify a .tar.gz backup archive into data/runs roots")
+    ap.add_argument("--data-root", help="override ReconForge data root for --backup/--restore (default: RECONFORGE_DATA_ROOT or ./data)")
+    ap.add_argument("--runs-root", help="override ReconForge runs root for --backup/--restore (default: RECONFORGE_RUNS_ROOT or ./runs)")
+    ap.add_argument("--force", action="store_true", help="allow --restore to overwrite existing data/runs state")
     return ap
 
 
@@ -172,6 +180,18 @@ def main(
         if a.cleanup_older_than_days is not None:
             out_root = a.out or default_output_dir
             report = cleanup_owned_run_dirs(out_root, a.cleanup_older_than_days)
+            print(json.dumps(report, indent=2))
+            return 0
+
+        if a.backup or a.restore:
+            if a.backup and a.restore:
+                raise ConfigurationError("Pass either --backup or --restore, not both.")
+            data_root = Path(a.data_root or os.environ.get("RECONFORGE_DATA_ROOT") or "data")
+            runs_root = Path(a.runs_root or os.environ.get("RECONFORGE_RUNS_ROOT") or "runs")
+            if a.backup:
+                report = create_backup(Path(a.backup), data_root=data_root, runs_root=runs_root)
+            else:
+                report = restore_backup(Path(a.restore), data_root=data_root, runs_root=runs_root, force=bool(a.force))
             print(json.dumps(report, indent=2))
             return 0
 
@@ -235,7 +255,7 @@ def main(
             return 0
 
         return run(cfg)
-    except (ConfigurationError, ManifestValidationError, FileNotFoundError, ValueError) as exc:
+    except (ConfigurationError, ManifestValidationError, BackupValidationError, FileNotFoundError, FileExistsError, ValueError) as exc:
         print(f"❌ {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:

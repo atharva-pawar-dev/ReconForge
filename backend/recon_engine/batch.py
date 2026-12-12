@@ -69,6 +69,7 @@ from .pk_discovery import discover_primary_keys, verify_user_keys
 from .reconcile import (
     compute_column_aggregates,
     mask_pii_value_py,
+    materialize_needed_raw_rows,
     materialize_normalized_from_view,
     persist_pair_diff_database,
     reconcile_duckdb,
@@ -892,16 +893,19 @@ def _execute_single_inner(
         timings["reconcile_seconds"] = round(time.perf_counter() - t0, 4)
         _track_rss()
 
-        # 5. Root-Cause Drift Diagnostics & Control-Total Aggregates
+        # 5. Materialize raw values ONCE for discrepancy + matched-sample rows, then run Diagnostics & Control Totals
         emit("DIAGNOSING", 74.0, rows_done=count_a + count_b, note="Classifying drift patterns and control totals")
         t0 = time.perf_counter()
+        raw_src_cache, raw_tgt_cache = materialize_needed_raw_rows(
+            con, "src_norm", "src_norm_raw_view", "tgt_norm_raw_view", keys, cfg.matched_sample_rows
+        )
         diagnostics = run_drift_diagnostics(
             con=con,
             mismatch_table="mismatch_pairs",
             src_norm="src_norm",
             tgt_norm="tgt_norm",
-            src_raw_view="src_norm_raw_view",
-            tgt_raw_view="tgt_norm_raw_view",
+            src_raw_view=raw_src_cache,
+            tgt_raw_view=raw_tgt_cache,
             col_counts=rc.col_counts,
             cfg=cfg,
         )
@@ -992,8 +996,8 @@ def _execute_single_inner(
                 diff_db_path=diff_db_target,
                 src_norm="src_norm",
                 tgt_norm="tgt_norm",
-                src_raw_view="src_norm_raw_view",
-                tgt_raw_view="tgt_norm_raw_view",
+                src_raw_view=raw_src_cache,
+                tgt_raw_view=raw_tgt_cache,
                 keys=keys,
                 val_cols=val_cols,
                 metadata=diff_meta,
@@ -1011,8 +1015,8 @@ def _execute_single_inner(
                     export_path=export_target,
                     src_norm="src_norm",
                     tgt_norm="tgt_norm",
-                    src_raw_view="src_norm_raw_view",
-                    tgt_raw_view="tgt_norm_raw_view",
+                    src_raw_view=raw_src_cache,
+                    tgt_raw_view=raw_tgt_cache,
                     keys=keys,
                     val_cols=val_cols,
                     cfg=cfg,
@@ -1023,8 +1027,8 @@ def _execute_single_inner(
             con=con,
             src_norm="src_norm",
             tgt_norm="tgt_norm",
-            src_raw_view="src_norm_raw_view",
-            tgt_raw_view="tgt_norm_raw_view",
+            src_raw_view=raw_src_cache,
+            tgt_raw_view=raw_tgt_cache,
             keys=keys,
             val_cols=val_cols,
             take=take,

@@ -4,11 +4,11 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 
 ## Deployment and operations
 
-- ReconForge is designed for one local user and does not provide built-in authentication or multi-tenant isolation. Do not expose it to untrusted networks without an authenticated, TLS-protected deployment boundary and per-user storage isolation.
-- The Docker image's Uvicorn listener binds inside the container for port forwarding. The supported Compose configuration publishes only on host loopback; plain `docker run -p 8000:8000` can expose the unauthenticated API on every host interface. Use an explicit loopback mapping for local-only access.
-- Docker and Docker Compose are **not runtime-verified** in the current environment because Docker, Podman, and nerdctl are unavailable; WSL is also not installed, and the repository has no configured remote CI runner. Static Dockerfile review is not a substitute for an image build, health check, volume persistence, or shutdown test.
-- Clean provisioning on a completely empty Windows workstation has not been repeated during this closure; the already-installed Python environment and frontend dependencies were used for verification.
-- Backup/restore, disk-full handling, power loss, and forced process termination have not been comprehensively exercised.
+- ReconForge supports single-user loopback mode (`local_loopback`, enforcing TCP loopback peer IP) and fail-closed token authentication (`RECONFORGE_AUTH_MODE=token` with optional read-only `RECONFORGE_READONLY_TOKEN` RBAC), but does not provide built-in TLS termination or multi-tenant user/storage isolation. Any network-accessible deployment must terminate TLS in front of ReconForge.
+- `Dockerfile` defaults to `RECONFORGE_AUTH_MODE=token` and `RECONFORGE_AUTH_AUTO_INIT=0`, failing closed on startup if `docker run -p 8000:8000` is invoked without supplying `RECONFORGE_AUTH_TOKEN`. Supported local Compose (`127.0.0.1:8000:8000`) auto-initializes `/app/data/.reconforge_token`.
+- Docker and Docker Compose are **not runtime-verified** in the current environment because `docker`, `podman`, and `nerdctl` are unavailable and WSL (`wsl --status`) is not installed. Static Dockerfile review and fail-closed subprocess tests do not substitute for full container build, health check, volume persistence, or Compose lifecycle verification on a container host.
+- Clean provisioning on a completely empty Windows workstation has not been repeated during this session; verified existing `.venv` and checksum-verified Node `24.24.0` were used.
+- Online backup/restore (`cli.py --backup` / `--restore`) and forced Uvicorn process-kill WAL recovery have been verified; OS-level hardware power loss, disk-full error handling, and physical storage corruption remain outside automated test coverage.
 
 ## Security and privacy
 
@@ -25,7 +25,7 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 
 ## Performance and correctness scope
 
-- Fresh reproducible performance evidence covers a synthetic ten-column CSV workload at 250,000 and 1,000,000 configured rows per side on one Windows host. It does not establish performance or reliability at larger scales, with other formats, or on other hardware.
+- Fresh reproducible performance evidence covers synthetic ten-column CSV workloads up to 2,500,000 configured rows per side (~4.99M total rows) on one Windows host (5.95 GB RAM, `2GB` DuckDB limit). It does not establish latency across arbitrary wide schemas, non-CSV formats at extreme scale, or non-Windows hardware.
 - Drift classifications are statistical and advisory, not proof of an upstream cause.
 - The HTML audit artifact is a local report with hashes and fingerprints, not a cryptographically signed certificate.
 - PII masking does not prevent sensitive values from appearing in the original input data or in other operator-controlled copies.

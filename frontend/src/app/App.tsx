@@ -4,7 +4,9 @@ import {
   Bookmark,
   Database,
   History,
+  KeyRound,
   Loader2,
+  LogOut,
   Moon,
   PlusSquare,
   ShieldCheck,
@@ -14,6 +16,7 @@ import {
 import { apiClient } from "../api/client";
 import {
   DEFAULT_RULES,
+  type AuthSessionResponse,
   type FolderPairProposal,
   type HealthResponse,
   type InspectResponse,
@@ -38,6 +41,10 @@ export const App: React.FC = () => {
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [readyOk, setReadyOk] = useState<boolean | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSessionResponse | null>(null);
+  const [loginToken, setLoginToken] = useState<string>("");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState<boolean>(false);
 
   // Job Setup & Rule Studio State
   const [mode, setMode] = useState<RunMode>("single");
@@ -72,6 +79,15 @@ export const App: React.FC = () => {
 
   const refreshHealthAndProfiles = useCallback(async () => {
     try {
+      const session = await apiClient.getSession();
+      setAuthSession(session);
+      if (session.auth_required && !session.authenticated) {
+        const [h, r] = await Promise.all([apiClient.getHealth(), apiClient.getReady()]);
+        setHealth(h);
+        setReadyOk(r.ready);
+        setProfiles([]);
+        return;
+      }
       const [h, r, p] = await Promise.all([
         apiClient.getHealth(),
         apiClient.getReady(),
@@ -84,6 +100,27 @@ export const App: React.FC = () => {
       setReadyOk(false);
     }
   }, []);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      await apiClient.login(loginToken);
+      setLoginToken("");
+      await refreshHealthAndProfiles();
+    } catch (err: any) {
+      setLoginError(err?.message ?? "Authentication failed.");
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await apiClient.logout();
+    setActiveRunId(null);
+    await refreshHealthAndProfiles();
+  };
 
   useEffect(() => {
     void refreshHealthAndProfiles();
@@ -226,7 +263,11 @@ export const App: React.FC = () => {
               }`}
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              {health ? `LOCAL PROCESSING • ${health.bind_host}` : "CHECKING ENGINE..."}
+              {health?.bind_host
+                ? `LOCAL PROCESSING • ${health.bind_host}`
+                : authSession?.auth_required && !authSession.authenticated
+                ? "AUTHENTICATION REQUIRED"
+                : "CHECKING ENGINE..."}
             </div>
 
             <span
@@ -282,22 +323,36 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Prominent 8-Feed Demo Action & Theme Toggle */}
+          {/* Prominent 8-Feed Demo Action, Auth Controls & Theme Toggle */}
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="generate-demo-btn"
-              disabled={generatingDemo}
-              onClick={() => void handleGenerateAndLoadDemo()}
-              className="inline-flex items-center gap-1.5 rounded border border-sky-600 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              {generatingDemo ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
-              )}
-              Generate &amp; Load 8-Feed Demo
-            </button>
+            {authSession?.auth_required && authSession.authenticated && (
+              <button
+                type="button"
+                data-testid="logout-btn"
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out ({authSession.role})
+              </button>
+            )}
+
+            {(!authSession?.auth_required || (authSession.authenticated && authSession.role === "operator")) && (
+              <button
+                type="button"
+                data-testid="generate-demo-btn"
+                disabled={generatingDemo}
+                onClick={() => void handleGenerateAndLoadDemo()}
+                className="inline-flex items-center gap-1.5 rounded border border-sky-600 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {generatingDemo ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                Generate &amp; Load 8-Feed Demo
+              </button>
+            )}
 
             <button
               type="button"
@@ -313,7 +368,50 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-5">
-        {section === "setup" && (
+        {authSession?.auth_required && !authSession.authenticated ? (
+          <div className="mx-auto mt-12 max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100">
+              <KeyRound className="h-5 w-5 text-sky-600" />
+              <h1 className="text-base font-bold">Operator Authentication Required</h1>
+            </div>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              This ReconForge instance is running in authenticated mode. Enter your{" "}
+              <code>RECONFORGE_AUTH_TOKEN</code> (or Compose token from <code>data/.reconforge_token</code>) to access
+              validation runs, filesystems, and artifacts.
+            </p>
+            <form onSubmit={handleLoginSubmit} className="mt-4 space-y-3" data-testid="operator-login-form">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Access Token
+                </label>
+                <input
+                  type="password"
+                  required
+                  data-testid="login-token-input"
+                  value={loginToken}
+                  onChange={(e) => setLoginToken(e.target.value)}
+                  placeholder="Paste operator or read-only viewer token..."
+                  className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              {loginError && (
+                <div className="rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                  {loginError}
+                </div>
+              )}
+              <button
+                type="submit"
+                data-testid="login-submit-btn"
+                disabled={loggingIn || !loginToken.trim()}
+                className="w-full rounded bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {loggingIn ? "Verifying Token..." : "Sign In"}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <>
+            {section === "setup" && (
           <JobSetupPage
             mode={mode}
             setMode={(m) => {
@@ -390,6 +488,8 @@ export const App: React.FC = () => {
               setSection("workspace");
             }}
           />
+        )}
+          </>
         )}
       </main>
     </div>

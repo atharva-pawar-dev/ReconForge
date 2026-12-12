@@ -2,10 +2,10 @@
 
 ## 1. Deployment Scope & Threat Model Disclosure
 
-ReconForge is engineered as a **single-user, local-first workstation application** for enterprise migration engineers, QA leads, and data stewards running reconciliations on local files.
+ReconForge is engineered as a **single-user, local-first workstation application** for enterprise migration engineers, QA leads, and data stewards running reconciliations on local files, with fail-closed token authentication for containerized or network-bound deployments.
 
-- **No Built-In Multi-Tenant Authentication**: ReconForge relies on OS user-account isolation and loopback network binding (`127.0.0.1`). Do **not** expose the Uvicorn port (`0.0.0.0`) directly to untrusted corporate networks or the public internet without placing it behind an authenticated reverse proxy, TLS termination, and multi-user storage isolation.
-- **Container Port Publishing**: Use `docker compose up --build` for the supported local container deployment; Compose binds the host port to `127.0.0.1`. Do not publish with `docker run -p 8000:8000`, which normally binds every host interface and exposes the unauthenticated API. If direct Docker use is unavoidable for local-only access, publish explicitly as `-p 127.0.0.1:8000:8000`. Non-loopback access requires an authenticated deployment boundary and per-user storage isolation.
+- **Fail-Closed Non-Loopback Authentication & RBAC**: When bound to loopback (`127.0.0.1` via `run_reconforge.ps1`), ReconForge defaults to `RECONFORGE_AUTH_MODE=local_loopback`, enforcing strict loopback TCP peer-IP verification (`403 NON_LOOPBACK_CLIENT_REJECTED`) alongside Host/Origin checks. Any non-loopback listener (`RECONFORGE_HOST=0.0.0.0`, custom LAN bind, or container image) **fails closed at startup** unless `RECONFORGE_AUTH_MODE=token` is provided with a `>= 24`-character `RECONFORGE_AUTH_TOKEN` (or `RECONFORGE_AUTH_TOKEN_FILE` / Compose `RECONFORGE_AUTH_AUTO_INIT=1`). Optional `RECONFORGE_READONLY_TOKEN` grants read-only `viewer` access to runs, diffs, and artifacts while denying filesystem, inspect, demo, run creation, cancel, and profile mutations with HTTP `403`. Place any non-loopback deployment behind a TLS termination proxy (`RECONFORGE_ALLOWED_HOSTS`, `RECONFORGE_ALLOWED_ORIGINS`); multi-user storage isolation is not implemented.
+- **Container Port Publishing**: Use `docker compose up --build` for the supported local container deployment; `docker-compose.yml` publishes strictly to `127.0.0.1:8000:8000` and auto-initializes a persistent secret token in `/app/data/.reconforge_token`. Running `docker run -p 8000:8000` without supplying `RECONFORGE_AUTH_TOKEN` fails closed with `RECONFORGE_AUTH_AUTO_INIT=0` rather than exposing an unauthenticated API.
 
 ---
 
@@ -25,7 +25,7 @@ ReconForge is engineered as a **single-user, local-first workstation application
 
 ### Container Dependency Resolution
 - Docker installs the minimal `requirements-runtime-lock.txt` with pip `--require-hashes`; its exact runtime versions are maintained in `requirements-runtime.in`. The Windows launcher and developer/test environment use the full `requirements-lock.txt`, pinned in `requirements-pins.in`.
-- The runtime lock contains 24 packages and excludes pytest/httpx development tooling. Hash-enforced wheel downloads were verified for Windows CPython 3.11 and Linux manylinux x86_64 tags relevant to the Python 3.11 slim container base. This confirms downloaded package bytes match the lock's hashes, but does not independently attest package publisher identity or PyPI provenance. Docker image build/runtime remains unverified because no container engine is available.
+- The runtime lock contains 25 packages (662 SHA-256 hashes) and excludes pytest/httpx development tooling. Hash-enforced wheel downloads were verified for Windows CPython 3.11 and Linux manylinux x86_64 tags relevant to the Python 3.11 slim container base. This confirms downloaded package bytes match the lock's hashes, but does not independently attest package publisher identity or PyPI provenance. Docker image build/runtime remains unverified because no container engine is available.
 - The frontend toolchain was upgraded and verified under Node.js `v24.24.0` (minimum declared runtime `>=22.13.0`). `npm audit` and `npm audit --omit=dev` report zero vulnerabilities after upgrading Playwright, Vite, Vitest, and TypeScript ESLint. ESLint is pinned to `9.39.1` because the React Hooks lint plugin's declared peer range does not include ESLint 10.
 
 ---
@@ -66,8 +66,18 @@ ReconForge is engineered as a **single-user, local-first workstation application
   3. Columns omitted from an explicit `pii_mask_columns` list are not masked unless they are heuristically selected; operators remain responsible for configuring sensitive column names that do not match the built-in hints.
 - **HTML Audit Record Notice**: `audit_certificate.html` (and any browser Print-to-PDF generated from it) records streaming SHA-256 input file digests and configuration fingerprints, but is an operator-generated local audit record, not a cryptographically signed PKI certificate.
 
-### Safe Data Retention Cleanup
-Use the built-in CLI retention command to purge old ReconForge-owned run folders without touching non-ReconForge directories or source data:
+### Safe Data Retention Cleanup, Backup, and Verified Restore
+Purge old ReconForge-owned run folders without touching non-ReconForge directories or source data:
 ```powershell
 .\.venv\Scripts\python.exe cli.py --out runs --cleanup-older-than-days 7
+```
+
+Create a transactional online SQLite backup (`sqlite3.Connection.backup()`) together with saved profiles and `runs/` artifacts into a SHA-256 manifest-verified `.tar.gz` archive (auth tokens such as `.reconforge_token` are excluded):
+```powershell
+.\.venv\Scripts\python.exe cli.py --backup backups\reconforge_snapshot.tar.gz --data-root data --runs-root runs
+```
+
+Verify archive member paths, SHA-256 checksums, SQLite `PRAGMA integrity_check`, and `pair_diffs.duckdb` files before restoring (add `--force` when replacing existing non-empty roots; run paths are rebased automatically to the target `--runs-root`):
+```powershell
+.\.venv\Scripts\python.exe cli.py --restore backups\reconforge_snapshot.tar.gz --data-root data --runs-root runs
 ```

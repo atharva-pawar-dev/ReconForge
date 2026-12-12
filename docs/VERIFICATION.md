@@ -2,9 +2,7 @@
 
 ## Environment and scope
 
-Verification was performed on Windows from the ReconForge workspace root. Python commands use the workspace `.venv`; frontend commands use the checksum-verified Node.js `v24.24.0` portable runtime with npm `11.21.3`. Docker is not installed in this environment.
-
-The application repository had no prior commits and 84 untracked project files at the start of this closure. All intended project files were reviewed before the workspace-only initial baseline commit; generated data, reports, caches, dependencies, and local tool binaries are ignored. The unrelated parent home-directory repository was not staged or modified.
+Verification was performed on Windows from the ReconForge workspace root. Python commands use the workspace `.venv` (Python `3.11.4`); frontend commands use the checksum-verified Node.js `v24.24.0` portable runtime (`.release-tools/node-v24.24.0-win-x64`) with npm `11.21.3`. Docker, Podman, nerdctl, and WSL (`wsl --status`: not installed) are unavailable in this environment.
 
 The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READINESS_LEDGER.md); [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) records residual constraints and [ENGINEERING_CHANGELOG.md](ENGINEERING_CHANGELOG.md) summarizes completed iterations.
 
@@ -12,69 +10,45 @@ The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READIN
 
 | Gate | Evidence | Status |
 |---|---|---|
-| Python backend, CLI, API, integration, and security suites | `.\.venv\Scripts\python.exe -m pytest backend\tests -q` | **PASS** - 28 passed; one existing Starlette/httpx deprecation warning |
-| Focused security suite | `.\.venv\Scripts\python.exe -m pytest backend\tests\test_security.py -vv` | **PASS** - 5 passed: filesystem traversal/symlink escapes, artifact traversal/tampering, Host/Origin guards, loopback-only Docker Compose publication, and static outbound-network audit |
+| Python backend, CLI, API, integration, backup/recovery, and security suites | `.\.venv\Scripts\python.exe -m pytest backend\tests -vv` | **PASS** - **35 passed** in `111.15s` (re-run post CI/Compose edits); one existing Starlette/httpx deprecation warning |
+| Focused security suite (`RF-SEC-01` + boundaries) | `.\.venv\Scripts\python.exe -m pytest backend\tests\test_security.py -vv` | **PASS** - **10 passed**: filesystem traversal/symlink escapes, artifact traversal/tampering, Host/Origin guards, loopback Compose port guard, non-loopback fail-closed auth + Docker env subprocess startup refusal, cookie/WS-ticket/`operator` vs `viewer` RBAC + login rate-limit, peer-IP guard in `local_loopback` mode, lockfile parity, and static outbound-network audit |
+| Backup/restore & live hard-kill recovery drills | `.\.venv\Scripts\python.exe -m pytest backend\tests\test_backup_and_recovery.py backend\tests\test_cli.py -vv` | **PASS** - **5 passed**: online SQLite backup during open WAL, SHA-256 tamper + `../` traversal rejection, cross-root path-rebased restore verification, and live Uvicorn mid-flight `proc.kill()` WAL recovery (`INTERRUPTED` + `PRAGMA integrity_check == ok` + follow-up `SUCCEEDED`) |
 | PII-as-primary-key regression | API regression plus pipeline regression exercise diff records, matched samples, summary JSON, HTML, Excel, and Parquet | **PASS** - masked primary-key values are not present in tested outputs |
-| Frontend clean dependency install | Node.js `v24.24.0`; `npm ci --no-audit --no-fund` | **PASS** |
-| Frontend TypeScript check | `npm run typecheck` | **PASS** |
-| Frontend lint | `npm run lint` | **PASS** - zero warnings |
-| Frontend unit tests | `npm run test` | **PASS** - 4 passed |
-| Frontend production build | `npm run build` | **PASS** - Vite `8.4.2`; 298.60 kB JS (83.77 kB gzip) |
-| Browser end-to-end workflow | `npm run e2e` using Playwright `1.65.2` and Chromium `159.0.8154.6` | **PASS** - complete eight-feed workflow passed (1 test, 46.7 s) |
-| Full frontend dependency audit | `npm audit` | **PASS** - 0 vulnerabilities (0 info, low, moderate, high, or critical) |
-| Frontend production dependency audit | `npm audit --omit=dev` | **PASS** - 0 vulnerabilities |
-| Node compatibility | Frontend declares `node >=22.13.0`; Node `24.24.0` passed all frontend checks | **PASS** |
-| Full Python/dev hash lock | `pip-compile --generate-hashes` from `requirements-pins.in`; `pip download --require-hashes` for Windows CPython 3.11 and Linux manylinux x86_64 | **PASS** - 35 exact package pins unchanged; 682 artifact hashes; Windows and Linux wheels matched |
-| Python clean locked install | `python -m pip install --require-hashes -r requirements-lock.txt` in a fresh Python 3.11 virtual environment; `pip check`; full suite using that interpreter | **PASS** - clean install, no broken requirements, 28 tests passed |
-| Minimal Python runtime lock | `pip-compile --generate-hashes` from `requirements-runtime.in` with `requirements-pins.in` constraints; hash-enforced Windows and Linux wheel downloads | **PASS** - 24 packages / 662 hashes; pytest/httpx development tooling excluded |
-| Minimal runtime install/startup | Fresh Python 3.11 venv, `pip install --require-hashes -r requirements-runtime-lock.txt`, `pip check`, then Uvicorn `/api/ready` smoke test | **PASS** - clean runtime environment reached ready and was stopped |
-| Windows launcher | Prebuilt-bundle startup with the available Node `18.17.0`; forced frontend rebuild with Node `24.24.0` | **PASS** - both startup checks reached readiness and stopped the server cleanly; Node 22.13+ is required only when rebuilding the frontend |
-| 250K-row benchmark | `benchmarks/results/benchmark_250000_seed42_release-closure-20261211T0140Z.json` | **PASS** - fresh run and accuracy assertions passed |
-| 1M-row benchmark | `benchmarks/results/benchmark_1000000_seed42_release-closure-20261211T0140Z.json` | **PASS** - fresh run and accuracy assertions passed |
-| Benchmark timing contract and artifact preservation | Both new JSON reports have identical `timings_seconds.total_seconds` and `throughput.elapsed_seconds`; previous fixed-name reports remain present | **PASS** |
-| Docker image / Compose runtime | Docker CLI is unavailable | **BLOCKED** - build and container runtime were not tested |
-| Docker dependency configuration | Dockerfile uses Node `24-alpine` for the frontend builder and installs the 24-package `requirements-runtime-lock.txt` with `--require-hashes` | **PASS (static review only)** |
-| Docker published-port boundary | Security regression test parses `docker-compose.yml` and asserts host-loopback-only port publishing | **PASS (static configuration check)** - manually publishing with `docker run -p 8000:8000` remains an unsupported, unsafe operator configuration |
-| Larger benchmark tiers, non-Windows environments, and multi-user deployment | No execution evidence in this closure | **NOT TESTED** |
-| Production readiness | This report establishes local test and audit results only; see residual limitations below | **NOT CERTIFIED** |
-
-The previously reported failing security-test command could not be recovered from session history. It was rerun explicitly with the workspace interpreter; the complete focused security suite passed. No environment failure or test failure reproduced.
+| Frontend TypeScript check | `npm run typecheck` (`Node v24.24.0`) | **PASS** |
+| Frontend lint | `npm run lint` (`Node v24.24.0`) | **PASS** - 0 warnings |
+| Frontend unit tests | `npm run test` (`Vitest 5.1.2`) | **PASS** - 4 passed |
+| Frontend production build | `npm run build` (`Vite 8.4.2`) | **PASS** - `302.13 kB` JS (`84.66 kB` gzip) + `26.12 kB` CSS (`5.29 kB` gzip) built in `21.55s` |
+| Browser end-to-end workflow | `npm run e2e` (`Playwright 1.65.2`, Chromium `159.0.8154.6`) | **PASS** - complete eight-feed workflow passed (`1 passed` in `36.4s` post cross-platform `playwright.config.ts` edit) |
+| Full & production frontend dependency audits | `npm audit` and `npm audit --omit=dev` | **PASS** - `0` vulnerabilities on both |
+| Python lockfile parity & `pip check` | `.\.venv\Scripts\python.exe -m pip check` + lockfile audit script | **PASS** - `No broken requirements found.`; `requirements-runtime-lock.txt` (`25` entries, `662` hashes, `0` mismatches) and `requirements-lock.txt` (`35` entries, `682` hashes, `0` mismatches) |
+| Windows launcher | `.\run_reconforge.ps1 -VerifyStartupOnly -Port 8031` and `-RebuildFrontend -VerifyStartupOnly -Port 8032` | **PASS** - both reached readiness and stopped cleanly |
+| 1M-row/side optimized benchmark | `benchmarks/results/benchmark_1000000_seed42_perf-1m-v2.json` | **PASS** - `93.75s` (`21,301.4` rows/s), peak RSS `1001.31 MB`, exact accuracy assertions passed |
+| 2.5M-row/side scalability benchmark (~4.99M combined rows) | `benchmarks/results/benchmark_2500000_seed42_scale-2m5-v2.json` | **PASS** - `220.24s` (`22,668.6` rows/s), peak RSS `1330.87 MB`, spill `736.60 MB`, exact accuracy assertions passed |
+| Docker image / Compose runtime | `wsl --status`, `Get-Command docker/podman/nerdctl`, `git remote -v`, `Get-Command gh` | **BLOCKED externally** - no container engine/WSL locally, no configured Git remote, and no `gh` CLI/CI runner available to execute live CI |
+| Private Docker CI workflow & harness | `.github/workflows/private-docker-ci.yml`, `scripts/ci_docker_verify.sh`, `.dockerignore` | **PASS (static YAML, LF & Python AST checks only)** - ready for live execution upon pushing to a private GitHub repo |
+| Docker fail-closed & Compose config | Subprocess `uvicorn --host 0.0.0.0` Dockerfile-env check + YAML inspection in `test_security.py` | **PASS** - startup exits non-zero when `RECONFORGE_AUTH_MODE=token`, `RECONFORGE_AUTH_AUTO_INIT=0`, and no `RECONFORGE_AUTH_TOKEN` is supplied |
+| Multi-tenant deployment & non-Windows runtime | Outside tested host configuration | **NOT TESTED** |
 
 ## Benchmark measurement contract and results
 
-The original discrepancy was due to different timer boundaries. The engine's `timings.total_seconds` was captured before final HTML/summary JSON writing and final cleanup. The benchmark's outer timer covered the complete `execute_single_pair` call, including those steps. The report now uses the benchmark wall-clock around that full call as the one authoritative total and mirrors it in both `timings_seconds.total_seconds` and `throughput.elapsed_seconds`. The earlier engine measurement is preserved separately as `timings_seconds.engine_total_seconds`. Dataset generation, post-run diff-query latency sampling, and benchmark JSON/Markdown writing are excluded; phase measurements are not expected to sum to the authoritative total.
+The benchmark uses the outer `perf_counter` around `execute_single_pair` (including exports and cleanup) as the authoritative `timings_seconds.total_seconds` (`throughput.elapsed_seconds`), keeping internal `engine_total_seconds` separate and excluding dataset generation, diff-query sampling, and report serialization.
 
-Both runs used seed `42`, a `2GB` DuckDB memory limit, automatic thread selection, and unique artifact tags. The benchmark script refuses to overwrite an existing tagged report and stores transient generated datasets under the ignored `benchmarks/tmp/` directory. Existing fixed-name reports were preserved.
+All runs used seed `42`, a `2GB` DuckDB memory limit, and unique non-overwriting report tags under `benchmarks/results/`.
 
-| Rows per side configured | Actual source / target rows | Value mismatches | Source-only / target-only | Authoritative wall-clock | Combined rows/s | Peak RSS | Peak spill |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 250,000 | 250,000 / 249,250 | 7,500 | 1,250 / 500 | 36.0911 s | 13,833.1 | 884.57 MB | 95.53 MB |
-| 1,000,000 | 1,000,000 / 997,000 | 30,000 | 5,000 / 2,000 | 156.9995 s | 12,719.8 | 1,718.83 MB | 772.54 MB |
+| Tag | Rows per side | Actual source / target rows | Value mismatches | Src-only / Tgt-only | Total wall-clock | Combined rows/s | Peak RSS | Peak spill |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `release-closure-20261211T0140Z` (baseline) | 250,000 | 250,000 / 249,250 | 7,500 | 1,250 / 500 | 36.0911 s | 13,833.1 | 884.57 MB | 95.53 MB |
+| `release-closure-20261211T0140Z` (baseline) | 1,000,000 | 1,000,000 / 997,000 | 30,000 | 5,000 / 2,000 | 156.9995 s | 12,719.8 | 1,718.83 MB | 772.54 MB |
+| `perf-1m-v2` (post raw-scan optimization) | 1,000,000 | 1,000,000 / 997,000 | 30,000 | 5,000 / 2,000 | 93.7495 s | 21,301.4 | 1,001.31 MB | 296.16 MB |
+| `scale-2m5-v2` (2.5M scale proof) | 2,500,000 | 2,500,000 / 2,492,500 | 75,000 | 12,500 / 5,000 | 220.2381 s | 22,668.6 | 1,330.87 MB | 736.60 MB |
 
-The expected injected discrepancy counts matched the benchmark assertions. These measurements apply only to this Windows host and synthetic ten-column CSV workload; do not extrapolate linearly to larger datasets.
-
-## Security review and remediation
-
-The implementation review covered audit-report HTML/XSS handling, filesystem allowlists and symlink boundaries, local API Host/Origin checks, SQL identifiers and parameterized values, logging and export paths, PII masking, opaque artifact downloads, subprocess use, and runtime external-network behavior.
-
-| Finding | Severity | Remediation / evidence |
-|---|---|---|
-| Configured PII columns used as primary keys bypassed masking in persisted diff keys and some presentation samples, including the Excel mismatch profile. | **MEDIUM - fixed** | Primary-key projections, matched samples, key examples, and PII-valued drift diagnostics now use the shared masking rules. API and end-to-end regression tests assert that raw values do not appear in the diff response, diff store, matched sample, summary JSON, HTML, Excel, or Parquet. |
-| The container listens on `0.0.0.0` without API authentication; a manually published Docker port can expose filesystem browsing, run controls, and artifacts beyond the local host. | **HIGH - deployment-dependent; mitigated for supported Compose use, not eliminated for arbitrary Docker publishing** | `docker-compose.yml` binds only to `127.0.0.1`; a security regression test asserts this boundary. Documentation warns against `docker run -p 8000:8000` and requires an authenticated deployment boundary for non-loopback access. Docker runtime behavior is still untested. |
-
-No other exploitable issue was confirmed in the reviewed paths. The security regression suite covers traversal/symlink escapes, artifact download traversal/tampering, Host/Origin guards, loopback-only Compose publication, and a static no-runtime-network audit. Spreadsheet formula-injection and HTML escaping protections remain covered by their existing tests.
-
-The initial dependency audit reported 19 frontend development/test findings (8 moderate, 9 high, 2 critical). Vite, Vitest, Playwright, and TypeScript ESLint were upgraded under Node 24; the final full and production npm audits both report zero vulnerabilities. ESLint is pinned to `9.39.1` because the React Hooks lint plugin's declared peer range excludes ESLint 10. npm currently marks ESLint 9 as no longer supported upstream; this maintenance caveat is disclosed rather than bypassing the plugin's peer contract.
-
-The failed initial Playwright attempt was an environment prerequisite failure: the upgraded Playwright version required its matching Chromium binary. Chromium was installed into the ignored workspace-local `.release-tools/` directory, after which the full browser workflow passed.
+Expected injected discrepancy counts (`matched=2,412,500`, `value_mismatch=75,000`, `only_in_src=12,500`, `only_in_tgt=5,000`) and drift classifiers (`CONSTANT_MULTIPLIER`, `STRING_TRUNCATION` at `99.0%` confidence) passed at 2.5M rows/side, with warm P50 diff-store queries across `92,500` discrepancy rows measuring `95.35 ms` - `117.03 ms`.
 
 ## Residual limitations
 
-- Docker image build and Compose runtime remain **BLOCKED** because Docker is unavailable. The Dockerfile was inspected statically only.
-- Direct Docker port publishing without a loopback host address remains unsafe for this unauthenticated, single-user API; only the loopback-bound Compose configuration is the supported local container setup.
-- Python tests emit one Starlette warning recommending `httpx2`; it did not fail tests.
-- ESLint `9.39.1` is no longer supported upstream; upgrading to ESLint 10 remains dependent on compatible React Hooks lint plugin peer support.
-- The Python lock includes artifact SHA-256 hashes, verified against Windows and Linux wheels; package publisher identity and package-index provenance are not independently attested.
-- The app is designed for one local user and has no built-in authentication. Do not expose it to an untrusted network without an authenticated deployment boundary and multi-user storage isolation.
-- PII masking is presentation redaction, not encryption or secure erasure. Explicitly configured columns take precedence; unusual sensitive column names must be configured by operators.
-- No benchmark above 1,000,000 rows per side, no non-Windows host, and no multi-user or production deployment were tested. This evidence does not certify production readiness.
+- Docker image build and Compose runtime remain **BLOCKED** externally because no container engine (`docker`, `podman`, `nerdctl`) or WSL is installed on this Windows host.
+- Python tests emit one existing Starlette warning recommending `httpx2`; all 35 tests pass.
+- ESLint `9.39.1` is pinned because the selected React Hooks plugin's peer range excludes ESLint 10.
+- The Python lock includes artifact SHA-256 hashes verified against installed packages; PyPI package publisher provenance is not independently attested.
+- Token-authenticated network deployments rely on an operator-supplied TLS termination boundary when accessed over untrusted networks, and ReconForge remains single-workspace (no multi-tenant user isolation).
+- PII masking is presentation redaction, not cryptographic encryption or secure erasure of original inputs.

@@ -144,12 +144,12 @@ def reconcile_duckdb(
 
     con.execute(
         f"CREATE TABLE src_ranked AS "
-        f"SELECT *, row_number() OVER (PARTITION BY {key_grp} ORDER BY {order_cols}) AS __occ "
+        f"SELECT __row_id, {key_grp}, row_number() OVER (PARTITION BY {key_grp} ORDER BY {order_cols}) AS __occ "
         f"FROM {qident(src_norm)} WHERE {valid_key_pred}"
     )
     con.execute(
         f"CREATE TABLE tgt_ranked AS "
-        f"SELECT *, row_number() OVER (PARTITION BY {key_grp} ORDER BY {order_cols}) AS __occ "
+        f"SELECT __row_id, {key_grp}, row_number() OVER (PARTITION BY {key_grp} ORDER BY {order_cols}) AS __occ "
         f"FROM {qident(tgt_norm)} WHERE {valid_key_pred}"
     )
 
@@ -172,16 +172,16 @@ def reconcile_duckdb(
     if cfg.dup_mode == "multiset":
         con.execute("CREATE TABLE src_dups AS SELECT __row_id FROM src_ranked WHERE FALSE")
         con.execute("CREATE TABLE tgt_dups AS SELECT __row_id FROM tgt_ranked WHERE FALSE")
-        con.execute("CREATE TABLE src_active AS SELECT * FROM src_ranked")
-        con.execute("CREATE TABLE tgt_active AS SELECT * FROM tgt_ranked")
+        con.execute("CREATE TEMP VIEW src_active AS SELECT * FROM src_ranked")
+        con.execute("CREATE TEMP VIEW tgt_active AS SELECT * FROM tgt_ranked")
         align_join = f"{key_join} AND s.__occ = t.__occ"
         dup_a_count = 0
         dup_b_count = 0
     else:
         con.execute("CREATE TABLE src_dups AS SELECT __row_id FROM src_ranked WHERE __occ > 1")
         con.execute("CREATE TABLE tgt_dups AS SELECT __row_id FROM tgt_ranked WHERE __occ > 1")
-        con.execute("CREATE TABLE src_active AS SELECT * FROM src_ranked WHERE __occ = 1")
-        con.execute("CREATE TABLE tgt_active AS SELECT * FROM tgt_ranked WHERE __occ = 1")
+        con.execute("CREATE TEMP VIEW src_active AS SELECT * FROM src_ranked WHERE __occ = 1")
+        con.execute("CREATE TEMP VIEW tgt_active AS SELECT * FROM tgt_ranked WHERE __occ = 1")
         align_join = key_join
         dup_a_count = raw_dups_a
         dup_b_count = raw_dups_b
@@ -202,6 +202,11 @@ def reconcile_duckdb(
         f"SELECT t.__row_id AS tgt_row_id FROM tgt_active t "
         f"LEFT JOIN src_active s ON {align_join} WHERE s.__row_id IS NULL"
     )
+
+    con.execute("DROP VIEW IF EXISTS src_active")
+    con.execute("DROP VIEW IF EXISTS tgt_active")
+    con.execute("DROP TABLE IF EXISTS src_ranked")
+    con.execute("DROP TABLE IF EXISTS tgt_ranked")
 
     n_aligned = int(con.execute("SELECT COUNT(*) FROM aligned_pairs").fetchone()[0])
     count_only_src = int(con.execute("SELECT COUNT(*) FROM only_src").fetchone()[0])
@@ -385,6 +390,75 @@ def compute_column_aggregates(
             tgt_max=_fmt_dec(t_stats[6]) if is_num else None,
         ))
     return results
+
+
+def materialize_needed_raw_rows(
+    con: duckdb.DuckDBPyConnection,
+    src_norm: str,
+    src_raw_view: str,
+    tgt_raw_view: str,
+    keys: Sequence[str],
+    matched_sample_rows: int,
+) -> Tuple[str, str]:
+    """
+    Scan raw input views ONCE to extract original raw strings ONLY for discrepancy rows and
+    the bounded matched sample, avoiding repeated multi-pass CSV scans during diagnostics & exports.
+    """
+    sample_limit = max(int(matched_sample_rows), 25)
+    s_order = ", ".join(f"sn.{qident(k)} NULLS LAST" for k in keys) + ", sn.__row_id"
+
+    con.execute("DROP TABLE IF EXISTS __matched_sample_ids")
+    con.execute(
+        f"CREATE TEMP TABLE __matched_sample_ids AS "
+        f"SELECT p.src_row_id, p.tgt_row_id "
+        f"FROM aligned_pairs p "
+        f"LEFT JOIN mismatch_pairs m ON p.src_row_id = m.src_row_id "
+        f"JOIN {qident(src_norm)} sn ON p.src_row_id = sn.__row_id "
+        f"WHERE m.src_row_id IS NULL "
+        f"ORDER BY {s_order} LIMIT {sample_limit}"
+    )
+
+    con.execute("DROP TABLE IF EXISTS __needed_src_ids")
+    con.execute(
+        "CREATE TEMP TABLE __needed_src_ids AS "
+        "SELECT DISTINCT row_id FROM ("
+        "  SELECT src_row_id AS row_id FROM mismatch_pairs "
+        "  UNION ALL SELECT src_row_id AS row_id FROM only_src "
+        "  UNION ALL SELECT __row_id AS row_id FROM src_dups "
+        "  UNION ALL SELECT __row_id AS row_id FROM invalid_keys_src "
+        "  UNION ALL SELECT src_row_id AS row_id FROM __matched_sample_ids"
+        ") u WHERE row_id IS NOT NULL"
+    )
+
+    con.execute("DROP TABLE IF EXISTS __needed_tgt_ids")
+    con.execute(
+        "CREATE TEMP TABLE __needed_tgt_ids AS "
+        "SELECT DISTINCT row_id FROM ("
+        "  SELECT tgt_row_id AS row_id FROM mismatch_pairs "
+        "  UNION ALL SELECT tgt_row_id AS row_id FROM only_tgt "
+        "  UNION ALL SELECT __row_id AS row_id FROM tgt_dups "
+        "  UNION ALL SELECT __row_id AS row_id FROM invalid_keys_tgt "
+        "  UNION ALL SELECT tgt_row_id AS row_id FROM __matched_sample_ids"
+        ") u WHERE row_id IS NOT NULL"
+    )
+
+    con.execute("DROP TABLE IF EXISTS __discrepancy_src_raw")
+    con.execute(
+        f"CREATE TEMP TABLE __discrepancy_src_raw AS "
+        f"SELECT r.* FROM {qident(src_raw_view)} r "
+        f"SEMI JOIN __needed_src_ids n ON r.__row_id = n.row_id"
+    )
+    con.execute("DROP TABLE IF EXISTS __discrepancy_tgt_raw")
+    con.execute(
+        f"CREATE TEMP TABLE __discrepancy_tgt_raw AS "
+        f"SELECT r.* FROM {qident(tgt_raw_view)} r "
+        f"SEMI JOIN __needed_tgt_ids n ON r.__row_id = n.row_id"
+    )
+
+    con.execute("DROP TABLE IF EXISTS __needed_src_ids")
+    con.execute("DROP TABLE IF EXISTS __needed_tgt_ids")
+    con.execute("DROP TABLE IF EXISTS __matched_sample_ids")
+    return "__discrepancy_src_raw", "__discrepancy_tgt_raw"
 
 
 def build_discrepancies_union_sql(

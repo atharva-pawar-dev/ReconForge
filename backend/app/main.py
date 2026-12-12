@@ -1,4 +1,4 @@
-"""FastAPI application factory, security middlewares, WebSocket endpoint, and SPA static serving."""
+"""FastAPI application factory, fail-closed auth & security middlewares, WebSocket endpoint, and SPA static serving."""
 from __future__ import annotations
 
 import asyncio
@@ -21,8 +21,15 @@ from backend.recon_engine import (
     ReconEngineError,
 )
 
+from .auth import (
+    SESSION_COOKIE_NAME,
+    AuthManager,
+    is_authorized_for_role,
+    is_loopback_client,
+    is_public_unauthenticated_http_route,
+)
 from .db import MetadataDatabase
-from .routes import demo, diffs, filesystem, health, inspect, profiles, runs
+from .routes import auth, demo, diffs, filesystem, health, inspect, profiles, runs
 from .services.artifact_service import ArtifactService
 from .services.filesystem_service import FilesystemService, PathAccessDeniedError
 from .services.inspect_service import InspectService
@@ -37,6 +44,7 @@ logger = logging.getLogger("reconforge.api")
 @dataclass
 class AppContext:
     settings: AppSettings
+    auth: AuthManager
     db: MetadataDatabase
     hub: RunEventHub
     fs: FilesystemService
@@ -50,6 +58,9 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     cfg = settings or AppSettings()
     cfg.ensure_directories()
 
+    # Fail-closed auth initialization BEFORE exposing any route or binding state
+    auth_mgr = AuthManager(cfg)
+
     db = MetadataDatabase(cfg.sqlite_path)
     hub = RunEventHub(db)
     fs = FilesystemService(cfg)
@@ -60,6 +71,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
 
     ctx = AppContext(
         settings=cfg,
+        auth=auth_mgr,
         db=db,
         hub=hub,
         fs=fs,
@@ -92,14 +104,14 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
         allow_origins=list(cfg.allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept"],
+        allow_headers=["Content-Type", "Accept", "Authorization", "X-ReconForge-Token"],
     )
 
     allowed_hosts_lower = {h.lower() for h in cfg.allowed_hosts}
     allowed_origins_lower = {o.lower() for o in cfg.allowed_origins}
 
     @app.middleware("http")
-    async def host_and_origin_guard(request: Request, call_next):
+    async def security_boundary_middleware(request: Request, call_next):
         host = (request.headers.get("host") or "").strip().lower()
         if host:
             host_only = host.split(":", 1)[0]
@@ -114,10 +126,60 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
                 status_code=403,
                 content={"error": {"code": "INVALID_ORIGIN", "message": "Cross-origin browser request rejected."}},
             )
+
+        client_host = request.client.host if request.client else None
+
+        # Authenticate principal
+        principal = auth_mgr.authenticate_headers_and_cookies(
+            authorization=request.headers.get("authorization"),
+            x_token=request.headers.get("x-reconforge-token"),
+            session_cookie=request.cookies.get(SESSION_COOKIE_NAME),
+        )
+        request.state.principal = principal
+
+        # In local_loopback mode, still reject non-loopback network peers!
+        if not auth_mgr.auth_required:
+            if not is_loopback_client(client_host):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": {
+                            "code": "NON_LOOPBACK_CLIENT_REJECTED",
+                            "message": "Unauthenticated access from non-loopback network address is denied.",
+                        }
+                    },
+                )
+        else:
+            # In token auth mode, enforce authentication & role authorization on all protected routes
+            req_path = request.url.path
+            if not is_public_unauthenticated_http_route(request.method, req_path):
+                if principal is None:
+                    return JSONResponse(
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                        content={
+                            "error": {
+                                "code": "UNAUTHORIZED",
+                                "message": "Authentication required. Provide a valid Bearer token or sign in via /api/auth/login.",
+                            }
+                        },
+                    )
+                if not is_authorized_for_role(request.method, req_path, principal.role):
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "error": {
+                                "code": "FORBIDDEN",
+                                "message": f"Role {principal.role!r} is not authorized for {request.method} {req_path}.",
+                            }
+                        },
+                    )
+
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else response.headers.get("Cache-Control", "")
         return response
 
     # Consistent structured error handlers (never leaking raw data rows)
@@ -201,6 +263,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
         )
 
     # Register REST routers
+    app.include_router(auth.router)
     app.include_router(health.router)
     app.include_router(inspect.router)
     app.include_router(runs.router)
@@ -209,17 +272,42 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     app.include_router(demo.router)
     app.include_router(filesystem.router)
 
-    # Replayable WebSocket endpoint with Origin check
+    # Replayable WebSocket endpoint with Origin + Peer + Auth check
     @app.websocket("/ws/runs/{run_id}")
     async def ws_run_events(
         websocket: WebSocket,
         run_id: str,
         after_seq: int = Query(default=0, ge=0),
+        ticket: Optional[str] = Query(default=None),
     ):
+        host = (websocket.headers.get("host") or "").strip().lower()
+        if host:
+            host_only = host.split(":", 1)[0]
+            if host not in allowed_hosts_lower and host_only not in allowed_hosts_lower:
+                await websocket.close(code=1008)
+                return
+
         origin = (websocket.headers.get("origin") or "").strip().lower()
         if origin and origin not in allowed_origins_lower:
             await websocket.close(code=1008)
             return
+
+        client_host = websocket.client.host if websocket.client else None
+        if not auth_mgr.auth_required:
+            if not is_loopback_client(client_host):
+                await websocket.close(code=1008)
+                return
+        else:
+            principal = auth_mgr.authenticate_headers_and_cookies(
+                authorization=websocket.headers.get("authorization"),
+                x_token=websocket.headers.get("x-reconforge-token"),
+                session_cookie=websocket.cookies.get(SESSION_COOKIE_NAME),
+                ws_ticket=ticket,
+            )
+            if principal is None:
+                await websocket.close(code=4401)
+                return
+
         await hub.stream_to_websocket(websocket, run_id, after_seq=after_seq)
 
     # Serve production frontend bundle when `frontend/dist` exists

@@ -15,7 +15,10 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
   },
   webServer: {
-    command: ".venv\\Scripts\\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8015",
+    command:
+      process.platform === "win32"
+        ? ".venv\\Scripts\\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8015"
+        : ".venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8015",
     cwd: "..",
     url: "http://127.0.0.1:8015/api/ready",
     reuseExistingServer: false,

@@ -8,13 +8,24 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      RECONFORGE_HOST: "0.0.0.0"
+      RECONFORGE_PORT: "8000"
+      RECONFORGE_AUTH_MODE: "token"
+      RECONFORGE_AUTH_TOKEN: "${RECONFORGE_AUTH_TOKEN:-}"
+      RECONFORGE_READONLY_TOKEN: "${RECONFORGE_READONLY_TOKEN:-}"
+      RECONFORGE_AUTH_TOKEN_FILE: "/app/data/.reconforge_token"
+      RECONFORGE_AUTH_AUTO_INIT: "1"
       RECONFORGE_DATA_ROOT: /app/data
       RECONFORGE_RUNS_ROOT: /app/runs
       RECONFORGE_MAX_CONCURRENT_RUNS: "2"
       RECONFORGE_WORKER_MEMORY: "2GB"
     volumes:
-      - ./data:/app/data
-      - ./runs:/app/runs
+      - reconforge_data:/app/data
+      - reconforge_runs:/app/runs
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+
+volumes:
+  reconforge_data:
+  reconforge_runs:

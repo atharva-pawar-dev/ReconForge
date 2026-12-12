@@ -1,5 +1,6 @@
 /** Typed HTTP & WebSocket client for ReconForge local backend. */
 import type {
+  AuthSessionResponse,
   DemoGenerateResponse,
   DiffQueryResponse,
   FsBrowseResponse,
@@ -60,6 +61,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const apiClient = {
+  getSession: () => requestJson<AuthSessionResponse>("/api/auth/session"),
+  login: (token: string) =>
+    requestJson<{ authenticated: boolean; auth_required: boolean; role: "operator" | "viewer" }>(
+      "/api/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ token }),
+      }
+    ),
+  logout: () =>
+    requestJson<{ authenticated: boolean }>("/api/auth/logout", {
+      method: "POST",
+    }),
   getHealth: () => requestJson<HealthResponse>("/api/health"),
   getReady: () => requestJson<ReadyResponse>("/api/ready"),
 

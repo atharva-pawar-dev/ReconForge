@@ -81,16 +81,26 @@ export const DEFAULT_RULES: RuleSettings = {
   delimiter_override_tgt: null,
 };
 
+export interface AuthSessionResponse {
+  auth_required: boolean;
+  authenticated: boolean;
+  role: "operator" | "viewer" | null;
+  method?: string | null;
+}
+
 export interface HealthResponse {
   status: string;
   application: string;
-  version: string;
-  duckdb_version: string;
-  bind_host: string;
-  bind_port: number;
-  is_loopback_only: boolean;
-  local_processing_badge: string;
-  kpi_definitions: Record<string, string>;
+  version?: string;
+  duckdb_version?: string;
+  bind_host?: string;
+  bind_port?: number;
+  is_loopback_only?: boolean;
+  auth_required?: boolean;
+  authenticated?: boolean;
+  role?: "operator" | "viewer";
+  local_processing_badge?: string;
+  kpi_definitions?: Record<string, string>;
 }
 
 export interface ReadyResponse {
