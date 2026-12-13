@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - main
+      - "release/**"
   pull_request:
     branches:
       - master
@@ -20,34 +21,131 @@ concurrency:
 
 jobs:
   docker-runtime-verification:
-    name: Docker Build, Auth, Compose Volumes & Recovery
+    name: Docker Build, Auth, Hardened Compose, Trivy & Recovery
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Verify Docker and Compose runtime gates
+      - name: Build container image for vulnerability scan
+        run: docker build -t reconforge-ci:scan .
+
+      - name: Scan container image with Trivy (fixable HIGH/CRITICAL + JSON report)
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: "image"
+          image-ref: "reconforge-ci:scan"
+          format: "json"
+          output: "trivy-image-report.json"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+          exit-code: "0"
+
+      - name: Display Trivy CRITICAL/HIGH summary and enforce zero fixable CRITICALs
+        run: |
+          python3 - <<'PY'
+          import json
+          data = json.load(open("trivy-image-report.json", encoding="utf-8"))
+          crits = []
+          highs = []
+          for res in data.get("Results", []) or []:
+              for v in res.get("Vulnerabilities", []) or []:
+                  sev = v.get("Severity", "")
+                  entry = f"{res.get('Target')} :: {v.get('VulnerabilityID')} {v.get('PkgName')}@{v.get('InstalledVersion')} -> fixed={v.get('FixedVersion')}"
+                  if sev == "CRITICAL":
+                      crits.append(entry)
+                  elif sev == "HIGH":
+                      highs.append(entry)
+          print(f"Trivy fixable summary: CRITICAL={len(crits)}, HIGH={len(highs)}")
+          for line in (crits + highs)[:40]:
+              print(" -", line)
+          assert len(crits) == 0, f"Fixable CRITICAL CVEs found in container image: {crits}"
+          PY
+
+      - name: Upload Trivy image report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-image-report
+          path: trivy-image-report.json
+          retention-days: 30
+
+      - name: Verify Docker, Dev Compose & Hardened Prod Compose runtime gates
         run: bash scripts/ci_docker_verify.sh
+
+  security-sast-secrets-sbom:
+    name: Secret Scan (Gitleaks), Python SAST, Pip-Audit & SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout full Git history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify CycloneDX 1.5 SBOM matches lockfiles
+        run: python scripts/generate_sbom.py --verify sbom/reconforge-sbom.cdx.json
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reconforge-cyclonedx-sbom
+          path: sbom/reconforge-sbom.cdx.json
+          retention-days: 30
+
+      - name: Scan Git history with Gitleaks (OSS CLI container)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:v8.24.2 \
+            git --redact -v --log-opts="HEAD" /repo
+
+      - name: Run Python SAST (Bandit) & pip-audit in isolated venv
+        run: |
+          python -m venv /tmp/sec-tools
+          /tmp/sec-tools/bin/pip install --quiet --upgrade pip bandit pip-audit
+          /tmp/sec-tools/bin/pip-audit -r requirements-runtime-lock.txt --disable-pip
+          /tmp/sec-tools/bin/bandit -r backend/app backend/recon_engine cli.py file_comp_optimized.py -lll -f json -o bandit-sast-report.json
+          python - <<'PY'
+          import json
+          rep = json.load(open("bandit-sast-report.json", encoding="utf-8"))
+          res = rep.get("results", [])
+          print(f"Bandit HIGH-severity findings: {len(res)}")
+          for r in res:
+              print(f" - {r.get('test_id')} {r.get('filename')}:{r.get('line_number')}: {r.get('issue_text')}")
+          assert len(res) == 0, "Bandit found HIGH-severity SAST issues"
+          PY
+
+      - name: Upload Bandit SAST report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bandit-sast-report
+          path: bandit-sast-report.json
+          retention-days: 30
 
   full-regression-suite:
     name: Full Python, Frontend & Playwright Regression Suite
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm

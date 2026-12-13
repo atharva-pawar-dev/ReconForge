@@ -64,13 +64,13 @@ def parse_memory_limit_bytes(mem_str: str) -> int:
     if val <= 0 or not math.isfinite(val):
         raise ConfigurationError(f"memory_limit must be > 0; got {mem_str!r}.")
     bytes_val = int(val * _MEM_UNITS[unit])
-    if bytes_val < 16 * 1024 * 1024:
-        raise ConfigurationError(f"memory_limit={mem_str!r} is too small (minimum 16MB).")
+    if bytes_val < 128 * 1024 * 1024:
+        raise ConfigurationError(f"memory_limit={mem_str!r} is too small (minimum 128MB).")
     return bytes_val
 
 
 def format_memory_limit_bytes(num_bytes: int) -> str:
-    mb = max(32, num_bytes // (1024 * 1024))
+    mb = max(128, num_bytes // (1024 * 1024))
     return f"{mb}MB"
 
 
