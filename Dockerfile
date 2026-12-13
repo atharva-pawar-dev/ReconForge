@@ -20,8 +20,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Create unprivileged runtime user and application storage roots
-RUN groupadd -r reconforge && useradd -r -g reconforge -d /app reconforge \
+# Install OpenSSL CLI for authenticated AES-256 encrypted backups & create unprivileged user
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -r reconforge && useradd -r -g reconforge -d /app reconforge \
     && mkdir -p /app/data /app/runs /app/logs \
     && chown -R reconforge:reconforge /app
 

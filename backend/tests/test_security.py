@@ -657,3 +657,71 @@ def test_shard_glob_symlink_escape_rejected(tmp_path: Path) -> None:
         assert resp_inspect.json()["error"]["code"] == "PATH_ACCESS_DENIED"
 
 
+def test_prod_compose_hardening_storage_readiness_and_json_logging(tmp_path: Path) -> None:
+    import logging
+
+    from backend.app.main import _JsonLogFormatter
+
+    repo_root = Path(__file__).resolve().parents[2]
+    prod = yaml.safe_load((repo_root / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    svc = prod["services"]["reconforge"]
+    assert svc["read_only"] is True
+    assert svc["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in svc["security_opt"]
+    assert svc["ports"] == ["127.0.0.1:8000:8000"]
+    assert svc["environment"]["RECONFORGE_AUTH_AUTO_INIT"] == "0"
+    assert svc["environment"]["RECONFORGE_LOG_FORMAT"] == "json"
+    assert svc["environment"]["HOME"] == "/tmp"
+    assert svc["pids_limit"] <= 512
+
+    op_token = "operator-secret-token-0123456789abcdef"
+    ws = tmp_path / "ws_ready"
+    ws.mkdir()
+    cfg = AppSettings(
+        host="0.0.0.0",
+        port=8000,
+        workspace_root=ws,
+        data_root=tmp_path / "data_ready",
+        runs_root=tmp_path / "runs_ready",
+        auth_mode="token",
+        auth_token=op_token,
+        allowed_hosts=["reconforge.internal.local"],
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        unauth = client.get("/api/ready", headers={"Host": "reconforge.internal.local"})
+        assert unauth.status_code == 200
+        assert unauth.json() == {"ready": True}
+
+        auth_rd = client.get(
+            "/api/ready",
+            headers={"Host": "reconforge.internal.local", "Authorization": f"Bearer {op_token}"},
+        )
+        assert auth_rd.status_code == 200
+        body = auth_rd.json()
+        assert body["checks"]["storage_free_space_ok"] is True
+        assert body["storage"]["data_root_free_mb"] >= 0
+
+    # Extreme disk threshold triggers 503 readiness failure cleanly
+    cfg_low_disk = AppSettings(
+        host="127.0.0.1",
+        port=8000,
+        workspace_root=ws,
+        data_root=tmp_path / "data_low",
+        runs_root=tmp_path / "runs_low",
+        auth_mode="local_loopback",
+        min_free_disk_mb=999_999_999,
+    )
+    app_low = create_app(cfg_low_disk)
+    with TestClient(app_low) as client_low:
+        low_rd = client_low.get("/api/ready")
+        assert low_rd.status_code == 503
+        assert low_rd.json()["ready"] is False
+        assert low_rd.json()["checks"]["storage_free_space_ok"] is False
+
+    # JSON log formatter emits valid single-line JSON
+    rec = logging.LogRecord("reconforge.test", logging.INFO, __file__, 1, "health check ok", (), None)
+    parsed = yaml.safe_load(_JsonLogFormatter().format(rec))
+    assert parsed["level"] == "INFO" and parsed["message"] == "health check ok"
+
+
