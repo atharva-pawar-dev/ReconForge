@@ -8,7 +8,9 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
+import zipfile
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import duckdb
@@ -31,6 +33,142 @@ _DATE_RES = (
 )
 _TEXT_HINT_KW = ("desc", "name", "note", "comment", "addr", "text", "ds", "na", "tx", "str", "msg", "city")
 _IDENT_HINT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_ ./-]{0,63}$")
+
+
+def get_max_input_file_bytes() -> int:
+    raw_bytes = os.environ.get("RECONFORGE_MAX_INPUT_BYTES")
+    if raw_bytes:
+        return max(1024, int(raw_bytes))
+    mb = max(1, int(os.environ.get("RECONFORGE_MAX_INPUT_FILE_MB", "2048")))
+    return mb * 1024 * 1024
+
+
+def get_max_xlsx_file_bytes() -> int:
+    raw_bytes = os.environ.get("RECONFORGE_MAX_XLSX_BYTES")
+    if raw_bytes:
+        return max(1024, int(raw_bytes))
+    mb = max(1, int(os.environ.get("RECONFORGE_MAX_XLSX_MB", "256")))
+    return mb * 1024 * 1024
+
+
+def get_max_decompressed_bytes() -> int:
+    raw_bytes = os.environ.get("RECONFORGE_MAX_DECOMPRESSED_BYTES")
+    if raw_bytes:
+        return max(1024, int(raw_bytes))
+    mb = max(1, int(os.environ.get("RECONFORGE_MAX_DECOMPRESSED_MB", "4096")))
+    return mb * 1024 * 1024
+
+
+def get_max_columns() -> int:
+    return max(1, int(os.environ.get("RECONFORGE_MAX_COLUMNS", "500")))
+
+
+def _validate_file_safety_limits(path: str, ext: str, compression: Optional[str]) -> None:
+    """Validate file size, magic headers, and XLSX ZIP-bomb bounds before invoking parsers."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Input file not found: {path}")
+    size_bytes = os.path.getsize(path)
+    max_raw = get_max_input_file_bytes()
+    if size_bytes > max_raw:
+        raise ConfigurationError(
+            f"Input file {os.path.basename(path)!r} ({size_bytes} bytes) exceeds maximum allowed limit ({max_raw} bytes)."
+        )
+
+    if compression == ".gz":
+        with open(path, "rb") as fh:
+            if fh.read(2) != b"\x1f\x8b":
+                raise ConfigurationError(f"Invalid gzip header in compressed file {os.path.basename(path)!r}.")
+
+    if ext in (".parquet", ".pq"):
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"PAR1":
+                raise ConfigurationError(f"Invalid Parquet magic header in {os.path.basename(path)!r}.")
+
+    if ext == ".xlsx":
+        max_xlsx = get_max_xlsx_file_bytes()
+        if size_bytes > max_xlsx:
+            raise ConfigurationError(
+                f"Excel workbook {os.path.basename(path)!r} ({size_bytes} bytes) exceeds maximum limit ({max_xlsx} bytes)."
+            )
+        max_decomp = get_max_decompressed_bytes()
+        max_ratio = float(os.environ.get("RECONFORGE_MAX_XLSX_ZIP_RATIO", "150"))
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                total_uncomp = 0
+                total_comp = 0
+                for zi in zf.infolist():
+                    norm_name = posixpath.normpath(zi.filename)
+                    if zi.filename.startswith(("/", "\\")) or ".." in norm_name.split("/"):
+                        raise ConfigurationError(
+                            f"Unsafe archive path inside workbook {os.path.basename(path)!r}: {zi.filename!r}"
+                        )
+                    total_uncomp += max(0, int(zi.file_size))
+                    total_comp += max(0, int(zi.compress_size))
+                    if total_uncomp > max_decomp:
+                        raise ConfigurationError(
+                            f"Workbook {os.path.basename(path)!r} decompressed XML size exceeds limit ({max_decomp} bytes)."
+                        )
+                if total_uncomp > 1_000_000 and (total_uncomp / max(1, total_comp)) > max_ratio:
+                    raise ConfigurationError(
+                        f"Workbook {os.path.basename(path)!r} rejected: excessive ZIP compression ratio (potential XML/ZIP bomb)."
+                    )
+        except zipfile.BadZipFile as exc:
+            raise ConfigurationError(f"Invalid or corrupted .xlsx workbook {os.path.basename(path)!r}: {exc}") from exc
+
+
+class _BoundedBinaryReader:
+    """Wrap a compressed stream to fail fast if decompressed byte count exceeds configured ceiling."""
+
+    def __init__(self, inner: Any, max_bytes: int, filename: str):
+        self._inner = inner
+        self._max_bytes = max_bytes
+        self._filename = filename
+        self._read_total = 0
+
+    def _track(self, data: bytes) -> bytes:
+        self._read_total += len(data)
+        if self._read_total > self._max_bytes:
+            raise ConfigurationError(
+                f"Decompressed stream for {self._filename!r} exceeds maximum limit ({self._max_bytes} bytes)."
+            )
+        return data
+
+    def read(self, size: int = -1) -> bytes:
+        return self._track(self._inner.read(size))
+
+    def read1(self, size: int = -1) -> bytes:
+        if hasattr(self._inner, "read1"):
+            return self._track(self._inner.read1(size))
+        return self.read(size)
+
+    def readable(self) -> bool:
+        return True
+
+    def writable(self) -> bool:
+        return False
+
+    def seekable(self) -> bool:
+        return False
+
+    def isatty(self) -> bool:
+        return False
+
+    @property
+    def closed(self) -> bool:
+        return bool(getattr(self._inner, "closed", False))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
 
 def compute_file_sha256(path: str, chunk_size: int = 1024 * 1024) -> str:
@@ -126,9 +264,11 @@ def expand_shard_inputs(spec: str, base_dir: Optional[str] = None) -> List[str]:
 
 
 def _open_raw_bytes_stream(path: str, compression: Optional[str]):
-    """Return a binary readable stream with streaming decompression (bounded RAM)."""
+    """Return a binary readable stream with streaming decompression and expansion ceiling."""
+    max_decomp = get_max_decompressed_bytes()
+    fname = os.path.basename(path)
     if compression == ".gz":
-        return gzip.open(path, "rb")
+        return _BoundedBinaryReader(gzip.open(path, "rb"), max_decomp, fname)
     if compression in (".zst", ".zstd"):
         try:
             import zstandard as zstd
@@ -139,7 +279,7 @@ def _open_raw_bytes_stream(path: str, compression: Optional[str]):
         fh = open(path, "rb")
         dctx = zstd.ZstdDecompressor()
         reader = dctx.stream_reader(fh, closefd=True)
-        return reader
+        return _BoundedBinaryReader(reader, max_decomp, fname)
     return open(path, "rb")
 
 
@@ -289,6 +429,11 @@ def dedup_headers(raw_headers: Sequence[str]) -> Tuple[List[str], List[str], Dic
     """
     Return (original_display_headers, canonical_upper_headers, canonical_to_original_map).
     """
+    max_cols = get_max_columns()
+    if len(raw_headers) > max_cols:
+        raise ConfigurationError(
+            f"Input dataset column count ({len(raw_headers)}) exceeds maximum supported cap ({max_cols})."
+        )
     seen_upper: Dict[str, int] = {}
     originals: List[str] = []
     canonicals: List[str] = []
@@ -716,6 +861,7 @@ def _prepare_single_file_relation_sql(
     """
     inner_path, compression = strip_compression_ext(path)
     ext = os.path.splitext(inner_path)[1].lower()
+    _validate_file_safety_limits(path, ext, compression)
     header_override = cfg.header_override_src if side == "source" else cfg.header_override_tgt
     delim_override = cfg.delimiter_override_src if side == "source" else cfg.delimiter_override_tgt
 
@@ -1141,6 +1287,9 @@ def inspect_file_or_shards(
     first_path = paths[0]
     inner_path, compression = strip_compression_ext(first_path)
     ext = os.path.splitext(inner_path)[1].lower()
+    for shard_p in paths:
+        sp_inner, sp_comp = strip_compression_ext(shard_p)
+        _validate_file_safety_limits(shard_p, os.path.splitext(sp_inner)[1].lower(), sp_comp)
     warnings: List[str] = []
 
     con = duckdb.connect(":memory:")
