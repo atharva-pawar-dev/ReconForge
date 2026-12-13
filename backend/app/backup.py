@@ -3,21 +3,163 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 import os
 import posixpath
 import shutil
 import sqlite3
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import duckdb
 
 BACKUP_SCHEMA_VERSION = "1.0"
 MANIFEST_FILENAME = "backup_manifest.json"
 ALLOWED_TOP_LEVEL_DIRS = {"data", "runs"}
+ENCRYPTED_MAGIC = b"RFENC1\n\x00"
+MIN_PASSPHRASE_LENGTH = 12
+
+
+def _find_openssl_exe() -> str:
+    found = shutil.which("openssl")
+    if found:
+        return found
+    git_openssl = Path(r"C:\Program Files\Git\usr\bin\openssl.exe")
+    if git_openssl.is_file():
+        return str(git_openssl)
+    raise BackupValidationError(
+        "OpenSSL binary is required for encrypted backup/restore but was not found on PATH."
+    )
+
+
+def _derive_keys(passphrase: str, salt: bytes) -> Tuple[str, bytes]:
+    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=64)
+    enc_key_hex = dk[:32].hex()
+    mac_key = dk[32:]
+    return enc_key_hex, mac_key
+
+
+def _encrypt_file_authenticated(plain_path: Path, out_enc_path: Path, passphrase: str) -> None:
+    if len(passphrase) < MIN_PASSPHRASE_LENGTH:
+        raise BackupValidationError(
+            f"Backup passphrase must be at least {MIN_PASSPHRASE_LENGTH} characters."
+        )
+    openssl_exe = _find_openssl_exe()
+    salt = os.urandom(16)
+    enc_key_hex, mac_key = _derive_keys(passphrase, salt)
+    cipher_tmp = out_enc_path.with_suffix(".cipher.tmp")
+    env = dict(os.environ)
+    env["RECONFORGE_OSSL_KEY"] = enc_key_hex
+    try:
+        proc = subprocess.run(
+            [
+                openssl_exe,
+                "enc",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-iter",
+                "200000",
+                "-salt",
+                "-md",
+                "sha256",
+                "-in",
+                str(plain_path),
+                "-out",
+                str(cipher_tmp),
+                "-pass",
+                "env:RECONFORGE_OSSL_KEY",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0 or not cipher_tmp.is_file():
+            raise BackupValidationError(f"OpenSSL backup encryption failed: {proc.stderr.strip()}")
+        mac = hmac.new(mac_key, ENCRYPTED_MAGIC + salt, hashlib.sha256)
+        with open(cipher_tmp, "rb") as cf:
+            while True:
+                chunk = cf.read(1024 * 1024)
+                if not chunk:
+                    break
+                mac.update(chunk)
+        with open(out_enc_path, "wb") as out_f, open(cipher_tmp, "rb") as cf:
+            out_f.write(ENCRYPTED_MAGIC)
+            out_f.write(salt)
+            out_f.write(mac.digest())
+            shutil.copyfileobj(cf, out_f)
+    finally:
+        cipher_tmp.unlink(missing_ok=True)
+
+
+def _decrypt_file_authenticated(enc_path: Path, out_plain_path: Path, passphrase: Optional[str]) -> None:
+    if not passphrase:
+        raise BackupValidationError(
+            "Backup archive is encrypted; provide passphrase via --passphrase-env / RECONFORGE_BACKUP_PASSPHRASE."
+        )
+    header_len = len(ENCRYPTED_MAGIC) + 16 + 32
+    file_size = enc_path.stat().st_size
+    if file_size <= header_len:
+        raise BackupValidationError("Encrypted backup archive is truncated or corrupted.")
+    with open(enc_path, "rb") as ef:
+        magic = ef.read(len(ENCRYPTED_MAGIC))
+        if magic != ENCRYPTED_MAGIC:
+            raise BackupValidationError("Unsupported encrypted backup header.")
+        salt = ef.read(16)
+        stored_mac = ef.read(32)
+        enc_key_hex, mac_key = _derive_keys(passphrase, salt)
+        calc_mac = hmac.new(mac_key, magic + salt, hashlib.sha256)
+        while True:
+            chunk = ef.read(1024 * 1024)
+            if not chunk:
+                break
+            calc_mac.update(chunk)
+    if not hmac.compare_digest(calc_mac.digest(), stored_mac):
+        raise BackupValidationError(
+            "Encrypted backup authentication failed (wrong passphrase or tampered archive)."
+        )
+
+    openssl_exe = _find_openssl_exe()
+    cipher_tmp = out_plain_path.with_suffix(".cipher.tmp")
+    env = dict(os.environ)
+    env["RECONFORGE_OSSL_KEY"] = enc_key_hex
+    try:
+        with open(enc_path, "rb") as ef, open(cipher_tmp, "wb") as cf:
+            ef.seek(header_len)
+            shutil.copyfileobj(ef, cf)
+        proc = subprocess.run(
+            [
+                openssl_exe,
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-iter",
+                "200000",
+                "-md",
+                "sha256",
+                "-in",
+                str(cipher_tmp),
+                "-out",
+                str(out_plain_path),
+                "-pass",
+                "env:RECONFORGE_OSSL_KEY",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0 or not out_plain_path.is_file():
+            raise BackupValidationError("Encrypted backup decryption failed.")
+    finally:
+        cipher_tmp.unlink(missing_ok=True)
 
 
 class BackupValidationError(ValueError):
@@ -136,6 +278,7 @@ def create_backup(
     *,
     data_root: Path,
     runs_root: Path,
+    passphrase: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Create a verified `.tar.gz` backup containing:
@@ -215,11 +358,23 @@ def create_backup(
                 arcname = item["archive_path"]
                 tf.add(staging_root / arcname, arcname=arcname)
 
-        os.replace(tmp_archive, archive_path)
+        encrypted = False
+        if passphrase is not None:
+            enc_tmp = archive_path.parent / f".{archive_path.name}.enc.tmp.{os.getpid()}"
+            try:
+                _encrypt_file_authenticated(tmp_archive, enc_tmp, passphrase)
+                os.replace(enc_tmp, archive_path)
+                encrypted = True
+            finally:
+                enc_tmp.unlink(missing_ok=True)
+        else:
+            os.replace(tmp_archive, archive_path)
+
         return {
             "action": "backup",
             "archive_path": str(archive_path),
             "archive_size_bytes": archive_path.stat().st_size,
+            "encrypted": encrypted,
             "sqlite_integrity": sqlite_integrity,
             "file_count": len(manifest_files),
             "total_bytes": total_bytes,
@@ -267,6 +422,7 @@ def restore_backup(
     data_root: Path,
     runs_root: Path,
     force: bool = False,
+    passphrase: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Verify archive member paths, SHA-256 manifest checksums, SQLite integrity, and DuckDB diff DBs
@@ -287,8 +443,15 @@ def restore_backup(
     parent_dir = data_root.parent if data_root.parent.exists() else archive_path.parent
     staging_root = Path(tempfile.mkdtemp(prefix="reconforge_restore_", dir=str(parent_dir)))
     try:
+        effective_tar_path = archive_path
+        with open(archive_path, "rb") as magic_f:
+            head_magic = magic_f.read(len(ENCRYPTED_MAGIC))
+        if head_magic == ENCRYPTED_MAGIC:
+            effective_tar_path = staging_root / "decrypted_backup.tar.gz"
+            _decrypt_file_authenticated(archive_path, effective_tar_path, passphrase)
+
         try:
-            with tarfile.open(archive_path, "r:gz") as tf:
+            with tarfile.open(effective_tar_path, "r:gz") as tf:
                 members = tf.getmembers()
                 validated: List[tuple[tarfile.TarInfo, str]] = []
                 for m in members:
@@ -395,6 +558,7 @@ def restore_backup(
         return {
             "action": "restore",
             "archive_path": str(archive_path),
+            "encrypted": head_magic == ENCRYPTED_MAGIC,
             "data_root": str(data_root),
             "runs_root": str(runs_root),
             "sqlite_integrity": sqlite_integrity,

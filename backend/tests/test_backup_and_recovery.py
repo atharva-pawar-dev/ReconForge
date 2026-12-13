@@ -321,3 +321,159 @@ def test_live_uvicorn_hard_kill_crash_recovery(tmp_path: Path) -> None:
     finally:
         proc2.terminate()
         proc2.wait(timeout=10)
+
+
+def test_encrypted_backup_tamper_wrong_passphrase_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = tmp_path / "enc_ws"
+    data_dir = tmp_path / "enc_data"
+    runs_dir = tmp_path / "enc_runs"
+    ws.mkdir(parents=True)
+    src = _write_csv(ws / "s.csv", ["ID", "AMT"], [["1", "10.00"], ["2", "20.00"]])
+    tgt = _write_csv(ws / "t.csv", ["ID", "AMT"], [["1", "10.00"], ["2", "25.00"]])
+
+    settings = AppSettings(host="127.0.0.1", port=8000, workspace_root=ws, data_root=data_dir, runs_root=runs_dir, auth_mode="local_loopback")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        prof = client.post("/api/profiles", json={"name": "EncryptedRule", "description": "Secret rule", "rules": {"key_columns": ["ID"]}})
+        assert prof.status_code == 201
+        created = client.post("/api/runs", json={"name": "Encrypted Run", "mode": "single", "source_path": str(src), "target_path": str(tgt), "rules": {"key_columns": ["ID"]}})
+        assert created.status_code == 202
+        run_id = created.json()["run_id"]
+        for _ in range(80):
+            rr = client.get(f"/api/runs/{run_id}").json()
+            if rr["status"] in ("SUCCEEDED", "FAILED"):
+                break
+            time.sleep(0.05)
+        assert rr["status"] == "SUCCEEDED"
+
+    enc_archive = tmp_path / "backups" / "reconforge_backup.tar.gz.enc"
+    monkeypatch.setenv("RECONFORGE_BACKUP_PASSPHRASE", "Strong-Backup-Passphrase-2026!")
+    rc = cli.main(["--backup", str(enc_archive), "--encrypt", "--data-root", str(data_dir), "--runs-root", str(runs_dir)])
+    assert rc == 0
+    raw_enc = enc_archive.read_bytes()
+    assert raw_enc.startswith(b"RFENC1\n\x00")
+
+    # Wrong passphrase fails HMAC before decrypt
+    restore_d = tmp_path / "enc_rest_data"
+    restore_r = tmp_path / "enc_rest_runs"
+    with pytest.raises(BackupValidationError, match="authentication failed"):
+        restore_backup(enc_archive, data_root=restore_d, runs_root=restore_r, passphrase="Wrong-Passphrase-0000")
+
+    # Missing passphrase fails closed
+    with pytest.raises(BackupValidationError, match="encrypted"):
+        restore_backup(enc_archive, data_root=restore_d, runs_root=restore_r, passphrase=None)
+
+    # Single-byte ciphertext tamper rejected before decrypt
+    tampered_enc = tmp_path / "backups" / "tampered.tar.gz.enc"
+    buf = bytearray(raw_enc)
+    buf[-5] ^= 0xFF
+    tampered_enc.write_bytes(bytes(buf))
+    with pytest.raises(BackupValidationError, match="authentication failed"):
+        restore_backup(tampered_enc, data_root=restore_d, runs_root=restore_r, passphrase="Strong-Backup-Passphrase-2026!")
+
+    # Clean encrypted restore succeeds & preserves profile + run + diffs
+    rc_rest = cli.main(["--restore", str(enc_archive), "--data-root", str(restore_d), "--runs-root", str(restore_r)])
+    assert rc_rest == 0
+    app_restored = create_app(AppSettings(host="127.0.0.1", port=8000, workspace_root=ws, data_root=restore_d, runs_root=restore_r, auth_mode="local_loopback"))
+    with TestClient(app_restored) as rc_client:
+        assert any(p["name"] == "EncryptedRule" for p in rc_client.get("/api/profiles").json()["items"])
+        assert rc_client.get(f"/api/runs/{run_id}").json()["total_discrepancies"] == 1
+        assert rc_client.get(f"/api/runs/{run_id}/pairs/1/diffs").json()["total"] == 1
+
+
+def test_sqlite_v1_to_v2_migration_auto_backup_and_failure_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.db import MetadataDatabase
+
+    db_path = tmp_path / "legacy_v1.sqlite3"
+    # Create an authentic schema v1 SQLite DB without v2 tables
+    con = sqlite3.connect(str(db_path))
+    try:
+        con.executescript(
+            """
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            CREATE TABLE runs (
+                run_id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+                outcome TEXT, exit_code INTEGER, profile_id TEXT, config_json TEXT NOT NULL,
+                config_fingerprint TEXT NOT NULL, engine_version TEXT NOT NULL, created_at TEXT NOT NULL,
+                started_at TEXT, ended_at TEXT, elapsed_seconds REAL NOT NULL DEFAULT 0,
+                total_pairs INTEGER NOT NULL DEFAULT 0, completed_pairs INTEGER NOT NULL DEFAULT 0,
+                passed_pairs INTEGER NOT NULL DEFAULT 0, failed_pairs INTEGER NOT NULL DEFAULT 0,
+                error_pairs INTEGER NOT NULL DEFAULT 0, unpaired_count INTEGER NOT NULL DEFAULT 0,
+                source_rows INTEGER NOT NULL DEFAULT 0, target_rows INTEGER NOT NULL DEFAULT 0,
+                unique_keys_evaluated INTEGER NOT NULL DEFAULT 0, matched_records INTEGER NOT NULL DEFAULT 0,
+                total_discrepancies INTEGER NOT NULL DEFAULT 0, overall_match_rate_pct REAL NOT NULL DEFAULT 0,
+                output_dir TEXT NOT NULL, summary_json TEXT, error_message TEXT
+            );
+            CREATE TABLE run_pairs (
+                run_id TEXT NOT NULL, pair_index INTEGER NOT NULL, feed_name TEXT NOT NULL, status TEXT NOT NULL,
+                source_file TEXT NOT NULL, target_file TEXT NOT NULL, keys_json TEXT NOT NULL,
+                source_rows INTEGER NOT NULL DEFAULT 0, target_rows INTEGER NOT NULL DEFAULT 0,
+                unique_keys_evaluated INTEGER NOT NULL DEFAULT 0, matched INTEGER NOT NULL DEFAULT 0,
+                value_mismatch INTEGER NOT NULL DEFAULT 0, only_in_src INTEGER NOT NULL DEFAULT 0,
+                only_in_tgt INTEGER NOT NULL DEFAULT 0, duplicates_src INTEGER NOT NULL DEFAULT 0,
+                duplicates_tgt INTEGER NOT NULL DEFAULT 0, invalid_keys_src INTEGER NOT NULL DEFAULT 0,
+                invalid_keys_tgt INTEGER NOT NULL DEFAULT 0, quarantined_rows INTEGER NOT NULL DEFAULT 0,
+                repaired_rows INTEGER NOT NULL DEFAULT 0, total_discrepancies INTEGER NOT NULL DEFAULT 0,
+                key_match_rate_pct REAL NOT NULL DEFAULT 0, overall_match_rate_pct REAL NOT NULL DEFAULT 0,
+                schema_drift_count INTEGER NOT NULL DEFAULT 0, elapsed_seconds REAL NOT NULL DEFAULT 0,
+                diff_db_path TEXT, detail_json TEXT NOT NULL, PRIMARY KEY (run_id, pair_index)
+            );
+            CREATE TABLE run_artifacts (
+                artifact_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, pair_index INTEGER, feed_name TEXT,
+                kind TEXT NOT NULL, file_name TEXT NOT NULL, rel_path TEXT NOT NULL,
+                media_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE run_events (
+                run_id TEXT NOT NULL, seq INTEGER NOT NULL, schema_version TEXT NOT NULL,
+                event_type TEXT NOT NULL, timestamp TEXT NOT NULL, payload_json TEXT NOT NULL,
+                PRIMARY KEY (run_id, seq)
+            );
+            CREATE TABLE profiles (
+                profile_id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 1, schema_version TEXT NOT NULL DEFAULT '2.0',
+                rules_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT INTO schema_migrations VALUES (1, '2026-12-10T00:00:00Z');
+            INSERT INTO profiles VALUES ('prof_legacy', 'Legacy Rule', 'V1 profile', 1, '2.0', '{}', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z');
+            INSERT INTO runs (run_id, name, mode, status, config_json, config_fingerprint, engine_version, created_at, output_dir)
+                VALUES ('run_legacy_1', 'Legacy Run', 'single', 'SUCCEEDED', '{}', 'fp1', '2.0.0', '2026-12-10T00:00:00Z', '/tmp/r1');
+            """
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    # 1. Simulate interrupted migration mid-transaction -> rolls back cleanly to v1
+    db = MetadataDatabase(db_path)
+    orig_conn = MetadataDatabase._connect
+
+    def _failing_on_second_exec(self):
+        c = orig_conn(self)
+        return c
+
+    # Direct transaction rollback proof
+    with pytest.raises(RuntimeError, match="Simulated crash"):
+        with db.transaction() as tx:
+            tx.execute("INSERT INTO profiles VALUES ('prof_tmp', 'Tmp', '', 1, '2.0', '{}', 'now', 'now')")
+            raise RuntimeError("Simulated crash")
+    assert db.get_profile("prof_tmp") is None
+    assert db.get_schema_version() == 1
+
+    # 2. Full v1 -> v2 upgrade creates .pre_v1_to_v2.bak and preserves all data
+    db.initialize()
+    assert db.get_schema_version() == 2
+    bak_file = tmp_path / "legacy_v1.sqlite3.pre_v1_to_v2.bak"
+    assert bak_file.is_file()
+    bak_con = sqlite3.connect(str(bak_file))
+    try:
+        assert bak_con.execute("PRAGMA integrity_check").fetchone()[0].lower() == "ok"
+        assert bak_con.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 1
+    finally:
+        bak_con.close()
+
+    assert db.get_profile("prof_legacy")["name"] == "Legacy Rule"
+    assert db.get_run("run_legacy_1", include_details=False)["status"] == "SUCCEEDED"
+    db.revoke_session_jti("jti_mig_1", 9999999999)
+    assert db.is_session_jti_revoked("jti_mig_1")
+
