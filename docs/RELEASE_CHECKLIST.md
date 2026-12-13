@@ -1,6 +1,11 @@
 # Production Release Checklist (Gates A–H)
 
-Target Branch: `release/production-hardening-001`
+Target Branch: `release/production-hardening-001` -> `master`
+
+External closure handoff packages:
+- Live Staging Preflight (`RF-GATE-16`): [STAGING_PREFLIGHT.md](STAGING_PREFLIGHT.md) + `scripts/staging_preflight_verify.sh`
+- External Security Review Handoff (`RF-GATE-17`): [EXTERNAL_SECURITY_REVIEW_HANDOFF.md](EXTERNAL_SECURITY_REVIEW_HANDOFF.md)
+- Owner Acceptance & Branch Protection (`RF-GATE-18`): [OWNER_ACCEPTANCE_PACKAGE.md](OWNER_ACCEPTANCE_PACKAGE.md)
 
 | Gate | Requirement Summary | Code & Test Status | Blocking Owner / External Sign-Off |
 |---|---|---|---|
