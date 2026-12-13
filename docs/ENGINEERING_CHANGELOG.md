@@ -1,5 +1,11 @@
 # Engineering Changelog
 
+## 2026-12-13 — GitHub publication & live Docker CI verification
+
+- Fixed Linux `--require-hashes` container install in [`requirements-runtime.in`](../requirements-runtime.in) and [`requirements-runtime-lock.txt`](../requirements-runtime-lock.txt) (replaced `uvicorn[standard]==0.56.0`, which pulled unpinned `uvloop` on Linux, with `uvicorn==0.56.0` alongside locked `websockets==17.4` and `httptools==0.9.0`) and updated [`.github/workflows/private-docker-ci.yml`](../.github/workflows/private-docker-ci.yml) to resolve Python `"3.11"` and Node `"24"` on `ubuntu-latest`.
+- Audited `master` with `gitleaks` (`0` leaks across `5` commits) and published `master` cleanly to private repository `https://github.com/atharva-pawar-dev/ReconForge`.
+- Verified GitHub Actions Run `49077893057` (`e0566b5`): both `Docker Build, Auth, Compose Volumes & Recovery` (`[1/7]`–`[7/7]`) and `Full Python, Frontend & Playwright Regression Suite` (`pytest` `35 passed`, `vitest` `4 passed`, `npm audit` `0`, Playwright E2E `1 passed`) succeeded cleanly; updated readiness and verification records.
+
 ## 2026-12-12 — Private Docker CI workflow & cross-platform Compose hardening
 
 - Added [`.github/workflows/private-docker-ci.yml`](../.github/workflows/private-docker-ci.yml) (`permissions: contents: read`, least-privilege `ubuntu-latest` jobs `docker-runtime-verification` and `full-regression-suite`) and [`scripts/ci_docker_verify.sh`](../scripts/ci_docker_verify.sh) covering live `docker build` / `docker compose build`, fail-closed unauthenticated container exit, loopback `127.0.0.1:8000` Compose binding, `/api/health` / `/api/ready` / `HEALTHCHECK`, auth/RBAC/WebSocket ticket verification, persistent SQLite + artifact named volumes, `restart`/`down`+`up`/mid-flight `SIGKILL` recovery, graceful `stop`, and full Python/frontend/Playwright regression.

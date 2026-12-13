@@ -24,10 +24,10 @@ The continuing gate ledger is [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READIN
 | Windows launcher | `.\run_reconforge.ps1 -VerifyStartupOnly -Port 8031` and `-RebuildFrontend -VerifyStartupOnly -Port 8032` | **PASS** - both reached readiness and stopped cleanly |
 | 1M-row/side optimized benchmark | `benchmarks/results/benchmark_1000000_seed42_perf-1m-v2.json` | **PASS** - `93.75s` (`21,301.4` rows/s), peak RSS `1001.31 MB`, exact accuracy assertions passed |
 | 2.5M-row/side scalability benchmark (~4.99M combined rows) | `benchmarks/results/benchmark_2500000_seed42_scale-2m5-v2.json` | **PASS** - `220.24s` (`22,668.6` rows/s), peak RSS `1330.87 MB`, spill `736.60 MB`, exact accuracy assertions passed |
-| Docker image / Compose runtime | `wsl --status`, `Get-Command docker/podman/nerdctl`, `git remote -v`, `Get-Command gh` | **BLOCKED externally** - no container engine/WSL locally, no configured Git remote, and no `gh` CLI/CI runner available to execute live CI |
-| Private Docker CI workflow & harness | `.github/workflows/private-docker-ci.yml`, `scripts/ci_docker_verify.sh`, `.dockerignore` | **PASS (static YAML, LF & Python AST checks only)** - ready for live execution upon pushing to a private GitHub repo |
-| Docker fail-closed & Compose config | Subprocess `uvicorn --host 0.0.0.0` Dockerfile-env check + YAML inspection in `test_security.py` | **PASS** - startup exits non-zero when `RECONFORGE_AUTH_MODE=token`, `RECONFORGE_AUTH_AUTO_INIT=0`, and no `RECONFORGE_AUTH_TOKEN` is supplied |
-| Multi-tenant deployment & non-Windows runtime | Outside tested host configuration | **NOT TESTED** |
+| Docker image / Compose runtime (GitHub Actions `ubuntu-latest`) | Run [`49077893057`](https://github.com/atharva-pawar-dev/ReconForge/actions/runs/49077893057) (`e0566b5`), job `150966016306` (`bash scripts/ci_docker_verify.sh`) | **PASS** - `docker build` + `docker compose build`, fail-closed unauth run (`exit=1`), `127.0.0.1:8000` loopback bind, mode-`600` `.reconforge_token`, health/ready/Docker `healthy`, auth/RBAC/WS tickets, persistent demo run (`2090` diffs), `restart` & `down`+`up` persistence, mid-flight `SIGKILL` recovery (`INTERRUPTED` -> follow-up `SUCCEEDED`), graceful `stop` all passed |
+| Linux full regression CI (`ubuntu-latest`) | Run [`49077893057`](https://github.com/atharva-pawar-dev/ReconForge/actions/runs/49077893057) (`e0566b5`), job `150966016078` | **PASS** - `pip check` clean, `pytest` `35 passed` (`16.60s`), `npm audit` / `--omit=dev` `0`, `vitest` `4 passed`, `vite build`, Playwright `1 passed` (`6.1s`) |
+| Pre-push secret & history audit | `gitleaks detect --redact --source . --log-opts="master"` + blob scan across `master` | **PASS** - `5` commits / `133` unique blobs scanned; `0` leaks found |
+| Multi-tenant deployment & local Windows Docker engine | Single-tenant scope; no Docker/WSL installed on local Windows host | **NOT TESTED** |
 
 ## Benchmark measurement contract and results
 
