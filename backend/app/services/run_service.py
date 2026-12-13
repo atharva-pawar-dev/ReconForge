@@ -28,7 +28,7 @@ from backend.recon_engine import (
 )
 
 from ..db import MetadataDatabase, TERMINAL_RUN_STATES
-from ..schemas import CreateRunRequest, RuleSettingsModel
+from ..schemas import CreateRunRequest, RuleSettingsModel, validate_safe_feed_name
 from ..settings import AppSettings
 from ..ws import RunEventHub
 from .artifact_service import ArtifactService
@@ -116,9 +116,13 @@ class RunService:
             if not req.source_path or not req.target_path:
                 raise ConfigurationError("Both source_path and target_path are required.")
             is_shards = req.mode == "shards"
-            sa = str(self._fs.validate_allowed_path(req.source_path, allow_glob=is_shards))
-            tb = str(self._fs.validate_allowed_path(req.target_path, allow_glob=is_shards))
-            feed = Path(sa.rstrip("\\/*")).stem or "Dataset"
+            sa = self._fs.validate_input_spec(req.source_path, allow_shards=is_shards)
+            tb = self._fs.validate_input_spec(req.target_path, allow_shards=is_shards)
+            raw_feed = Path(sa.split(";")[0].rstrip("\\/*")).stem or "Dataset"
+            try:
+                feed = validate_safe_feed_name(raw_feed)
+            except ValueError:
+                feed = "Dataset"
             job = replace(
                 base_cfg,
                 path_a=sa,
@@ -134,8 +138,8 @@ class RunService:
             mp = str(self._fs.validate_allowed_path(req.manifest_path, allow_glob=False))
             jobs = load_manifest_jobs(mp, base_cfg)
             for j in jobs:
-                self._fs.validate_allowed_path(j.path_a, allow_glob=j.merge_shards)
-                self._fs.validate_allowed_path(j.path_b, allow_glob=j.merge_shards)
+                self._fs.validate_input_spec(j.path_a, allow_shards=j.merge_shards)
+                self._fs.validate_input_spec(j.path_b, allow_shards=j.merge_shards)
             return jobs, [], [], [], req.name or f"Manifest Batch ({Path(mp).name})"
 
         if req.mode == "folder":
@@ -169,6 +173,10 @@ class RunService:
             s_dir = str(self._fs.validate_allowed_path(req.source_path, allow_glob=False))
             t_dir = str(self._fs.validate_allowed_path(req.target_path, allow_glob=False))
             proposals, orphan_s, orphan_t = propose_directory_pairs(s_dir, t_dir, base_cfg.pair_prefixes)
+            for p in proposals:
+                if p.included:
+                    self._fs.validate_allowed_path(p.source_path, allow_glob=False)
+                    self._fs.validate_allowed_path(p.target_path, allow_glob=False)
             auto_jobs = [
                 replace(base_cfg, path_a=p.source_path, path_b=p.target_path, feed_name=p.feed_name)
                 for p in proposals

@@ -101,8 +101,8 @@ class InspectService:
             if not req.source_path or not req.target_path:
                 raise ValueError("Both source_path and target_path are required for single/shards inspection.")
             is_shards = req.mode == "shards"
-            s_clean = str(self._fs.validate_allowed_path(req.source_path, allow_glob=is_shards))
-            t_clean = str(self._fs.validate_allowed_path(req.target_path, allow_glob=is_shards))
+            s_clean = self._fs.validate_input_spec(req.source_path, allow_shards=is_shards)
+            t_clean = self._fs.validate_input_spec(req.target_path, allow_shards=is_shards)
 
             s_meta = inspect_file_or_shards(
                 s_clean,
@@ -130,6 +130,9 @@ class InspectService:
             s_dir = str(self._fs.validate_allowed_path(req.source_path, allow_glob=False))
             t_dir = str(self._fs.validate_allowed_path(req.target_path, allow_glob=False))
             proposals, orphan_s, orphan_t = propose_directory_pairs(s_dir, t_dir, req.pair_prefixes)
+            for p in proposals:
+                self._fs.validate_allowed_path(p.source_path, allow_glob=False)
+                self._fs.validate_allowed_path(p.target_path, allow_glob=False)
 
             enriched_proposals = []
             for p in proposals:
@@ -164,8 +167,8 @@ class InspectService:
             job_previews = []
             for idx, j in enumerate(jobs, 1):
                 # Validate resolved paths inside manifest against filesystem allowlist too!
-                self._fs.validate_allowed_path(j.path_a, allow_glob=j.merge_shards)
-                self._fs.validate_allowed_path(j.path_b, allow_glob=j.merge_shards)
+                self._fs.validate_input_spec(j.path_a, allow_shards=j.merge_shards)
+                self._fs.validate_input_spec(j.path_b, allow_shards=j.merge_shards)
                 job_previews.append({
                     "index": idx,
                     "feed_name": j.feed_name,

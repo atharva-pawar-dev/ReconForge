@@ -1,6 +1,7 @@
 """Allowlisted local filesystem browser and path-boundary enforcement."""
 from __future__ import annotations
 
+import glob
 import os
 import re
 from pathlib import Path
@@ -56,6 +57,42 @@ class FilesystemService:
         raise PathAccessDeniedError(
             "Access denied: requested path is outside configured ReconForge allowed roots."
         )
+
+    def validate_input_spec(self, raw_spec: str, *, allow_shards: bool = False) -> str:
+        """
+        Validate single-file, directory, or multi-shard specifications (`dir`, `glob*`, or `;`/`,` lists)
+        so neither wildcard globs nor symlinks inside allowed directories can escape configured roots.
+        """
+        cleaned = str(raw_spec or "").strip()
+        if not cleaned:
+            raise ValueError("Input path specification must not be empty.")
+
+        if not allow_shards:
+            return str(self.validate_allowed_path(cleaned, allow_glob=False))
+
+        # Split explicit semicolon/comma lists when the combined literal path doesn't exist
+        p_whole = Path(cleaned)
+        if not p_whole.is_absolute():
+            p_whole_resolved = (self._settings.workspace_root / p_whole)
+        else:
+            p_whole_resolved = p_whole
+        if (";" in cleaned or "," in cleaned) and not p_whole_resolved.exists():
+            parts = [p.strip() for p in re.split(r"[;,]", cleaned) if p.strip()]
+            validated_parts = [self.validate_input_spec(part, allow_shards=True) for part in parts]
+            return ";".join(validated_parts)
+
+        if any(ch in cleaned for ch in ("*", "?")):
+            glob_base = self.validate_allowed_path(cleaned, allow_glob=True)
+            for hit in glob.glob(str(glob_base)):
+                self.validate_allowed_path(hit, allow_glob=False)
+            return str(glob_base)
+
+        resolved = self.validate_allowed_path(cleaned, allow_glob=False)
+        if resolved.is_dir():
+            for child in resolved.iterdir():
+                if child.is_file() or child.is_symlink():
+                    self.validate_allowed_path(str(child), allow_glob=False)
+        return str(resolved)
 
     def browse(self, raw_path: Optional[str] = None) -> Dict[str, Any]:
         """List directories and supported data/manifest files inside an allowlisted local directory."""

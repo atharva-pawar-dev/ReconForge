@@ -12,7 +12,10 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Deque, Dict, Literal, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Deque, Dict, Literal, Mapping, Optional, Set, Tuple
+
+if TYPE_CHECKING:
+    from .db import MetadataDatabase
 
 from backend.recon_engine import ConfigurationError
 
@@ -30,6 +33,7 @@ class AuthPrincipal:
     role: RoleType
     method: str
     jti: Optional[str] = None
+    exp: Optional[int] = None
 
 
 def _sha256_bytes(value: str) -> bytes:
@@ -56,6 +60,30 @@ def is_loopback_client(client_host: Optional[str]) -> bool:
     return False
 
 
+def resolve_effective_client_ip(
+    direct_host: Optional[str],
+    headers: Mapping[str, str],
+    *,
+    trust_proxy_headers: bool,
+) -> str:
+    """
+    Determine client IP safely:
+    - Never trust X-Forwarded-For / X-Real-IP unless trust_proxy_headers=True AND the direct TCP peer is loopback.
+    - When trusted proxy forwards remote client IPs, extract the client hop so loopback restrictions & rate limits apply cleanly.
+    """
+    direct = (direct_host or "unknown").strip()
+    if trust_proxy_headers and is_loopback_client(direct):
+        xff = (headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first_hop = xff.split(",", 1)[0].strip()
+            if first_hop:
+                return first_hop
+        xri = (headers.get("x-real-ip") or "").strip()
+        if xri:
+            return xri
+    return direct or "unknown"
+
+
 class AuthManager:
     """
     Central security boundary for ReconForge HTTP & WebSocket endpoints.
@@ -72,6 +100,7 @@ class AuthManager:
         self._signing_key: bytes = b""
         self._lock = threading.Lock()
         self._revoked_jtis: Set[str] = set()
+        self._db: Optional["MetadataDatabase"] = None
         self._ws_tickets: Dict[str, Tuple[RoleType, float]] = {}
         self._failed_attempts: Dict[str, Deque[float]] = {}
 
@@ -94,6 +123,9 @@ class AuthManager:
                         "RECONFORGE_READONLY_TOKEN must be distinct from RECONFORGE_AUTH_TOKEN."
                     )
                 self._viewer_digest = ro_digest
+
+    def bind_db(self, db: "MetadataDatabase") -> None:
+        self._db = db
 
     def _resolve_operator_token(self, settings: AppSettings) -> str:
         if settings.auth_token is not None:
@@ -172,7 +204,9 @@ class AuthManager:
             with self._lock:
                 if jti in self._revoked_jtis:
                     return None
-            return AuthPrincipal(role=role, method="session_cookie", jti=jti)
+            if self._db is not None and jti and self._db.is_session_jti_revoked(jti):
+                return None
+            return AuthPrincipal(role=role, method="session_cookie", jti=jti, exp=exp)
         except Exception:
             return None
 
@@ -182,6 +216,12 @@ class AuthManager:
                 if len(self._revoked_jtis) > 4096:
                     self._revoked_jtis.clear()
                 self._revoked_jtis.add(principal.jti)
+            if self._db is not None:
+                exp = principal.exp or (int(time.time()) + self.settings.session_ttl_seconds)
+                try:
+                    self._db.revoke_session_jti(principal.jti, exp)
+                except Exception:
+                    pass
 
     def issue_ws_ticket(self, role: RoleType) -> str:
         ticket = secrets.token_urlsafe(24)

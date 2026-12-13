@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from ..auth import resolve_effective_client_ip
 from ..schemas import CreateRunRequest
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -16,6 +17,22 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
 async def create_run(req: CreateRunRequest, request: Request):
     ctx = request.app.state.ctx
     record = await asyncio.to_thread(ctx.runs.create_and_enqueue_run, req)
+    principal = getattr(request.state, "principal", None)
+    client_ip = resolve_effective_client_ip(
+        request.client.host if request.client else None,
+        request.headers,
+        trust_proxy_headers=ctx.settings.trust_proxy_headers,
+    )
+    ctx.db.record_audit_event(
+        category="run",
+        action="RUN_CREATED",
+        outcome="SUCCESS",
+        actor_role=principal.role if principal else "operator",
+        client_ip=client_ip,
+        request_id=getattr(request.state, "request_id", None),
+        resource_id=record["run_id"],
+        detail={"mode": req.mode, "total_pairs": record.get("total_pairs")},
+    )
     return JSONResponse(
         status_code=202,
         content={
@@ -87,6 +104,21 @@ def get_run_events(
 def cancel_run(run_id: str, request: Request) -> dict:
     ctx = request.app.state.ctx
     updated = ctx.runs.cancel_run(run_id)
+    principal = getattr(request.state, "principal", None)
+    client_ip = resolve_effective_client_ip(
+        request.client.host if request.client else None,
+        request.headers,
+        trust_proxy_headers=ctx.settings.trust_proxy_headers,
+    )
+    ctx.db.record_audit_event(
+        category="run",
+        action="RUN_CANCELLED",
+        outcome="SUCCESS",
+        actor_role=principal.role if principal else "operator",
+        client_ip=client_ip,
+        request_id=getattr(request.state, "request_id", None),
+        resource_id=run_id,
+    )
     return {"run_id": run_id, "status": updated["status"], "run": updated}
 
 

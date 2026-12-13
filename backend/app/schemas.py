@@ -1,9 +1,25 @@
 """Strict Pydantic v2 request/response models for ReconForge API."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from backend.recon_engine.config import parse_memory_limit_bytes
+
+_MAX_CONFIGURED_WORKER_BYTES = 64 * (1024**3)
+
+
+def validate_safe_feed_name(value: str) -> str:
+    cleaned = str(value or "").strip()
+    if not cleaned or len(cleaned) > 120:
+        raise ValueError("feed_name must be 1..120 characters.")
+    if cleaned in (".", "..") or ".." in cleaned or any(sep in cleaned for sep in ("/", "\\", ":", "\x00")):
+        raise ValueError("feed_name contains forbidden path characters.")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("feed_name contains control characters.")
+    return cleaned
 
 
 class RuleSettingsModel(BaseModel):
@@ -41,6 +57,14 @@ class RuleSettingsModel(BaseModel):
     delimiter_override_src: Optional[str] = None
     delimiter_override_tgt: Optional[str] = None
 
+    @field_validator("memory_limit")
+    @classmethod
+    def _validate_memory_limit(cls, value: str) -> str:
+        bytes_val = parse_memory_limit_bytes(value)
+        if bytes_val > _MAX_CONFIGURED_WORKER_BYTES:
+            raise ValueError(f"memory_limit={value!r} exceeds maximum supported cap (64GB).")
+        return str(value).strip()
+
 
 class InspectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -65,6 +89,11 @@ class PairSelectionModel(BaseModel):
     target_path: str
     included: bool = True
     key_override: List[str] = Field(default_factory=list)
+
+    @field_validator("feed_name")
+    @classmethod
+    def _validate_feed_name(cls, value: str) -> str:
+        return validate_safe_feed_name(value)
 
 
 class CreateRunRequest(BaseModel):

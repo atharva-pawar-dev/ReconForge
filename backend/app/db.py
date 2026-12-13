@@ -5,9 +5,12 @@ import datetime as dt
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+LATEST_SCHEMA_VERSION = 2
 
 RUN_STATES = (
     "QUEUED",
@@ -75,15 +78,34 @@ class MetadataDatabase:
             finally:
                 con.close()
 
-    def initialize(self) -> int:
-        """Apply idempotent schema migrations and recover any interrupted runs on startup."""
+    def _create_pre_migration_backup(self, from_version: int) -> Path:
+        bak_path = self.db_path.with_name(f"{self.db_path.name}.pre_v{from_version}_to_v{LATEST_SCHEMA_VERSION}.bak")
+        src_con = sqlite3.connect(str(self.db_path), timeout=15.0)
+        dst_con = sqlite3.connect(str(bak_path), timeout=15.0)
+        try:
+            src_con.backup(dst_con)
+        finally:
+            dst_con.close()
+            src_con.close()
+        return bak_path
+
+    def initialize(self, *, backup_before_migrate: bool = True) -> int:
+        """Apply idempotent non-destructive schema migrations and recover any interrupted runs on startup."""
+        with self._write_lock:
+            with self.transaction() as pre_con:
+                pre_con.execute(
+                    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                    "  version INTEGER PRIMARY KEY, "
+                    "  applied_at TEXT NOT NULL"
+                    ")"
+                )
+                cur_ver_row = pre_con.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+                cur_ver = int(cur_ver_row[0]) if cur_ver_row else 0
+
+            if backup_before_migrate and 0 < cur_ver < LATEST_SCHEMA_VERSION and self.db_path.is_file():
+                self._create_pre_migration_backup(cur_ver)
+
         with self.transaction() as con:
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS schema_migrations ("
-                "  version INTEGER PRIMARY KEY, "
-                "  applied_at TEXT NOT NULL"
-                ")"
-            )
             cur_ver_row = con.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
             cur_ver = int(cur_ver_row[0]) if cur_ver_row else 0
 
@@ -199,7 +221,115 @@ class MetadataDatabase:
                     (utc_now_iso(),),
                 )
 
+            if cur_ver < 2:
+                con.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS revoked_sessions (
+                        jti TEXT PRIMARY KEY,
+                        exp INTEGER NOT NULL,
+                        revoked_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_revoked_exp ON revoked_sessions(exp);
+
+                    CREATE TABLE IF NOT EXISTS audit_events (
+                        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        actor_role TEXT NOT NULL,
+                        client_ip TEXT NOT NULL,
+                        request_id TEXT,
+                        resource_id TEXT,
+                        detail_json TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(timestamp DESC);
+                    """
+                )
+                con.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+                    (utc_now_iso(),),
+                )
+
         return self.recover_interrupted_runs()
+
+    def get_schema_version(self) -> int:
+        with self.connection() as con:
+            row = con.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+            return int(row[0]) if row else 0
+
+    def revoke_session_jti(self, jti: str, exp: int) -> None:
+        if not jti:
+            return
+        now_epoch = int(time.time())
+        now_iso = utc_now_iso()
+        with self.transaction() as con:
+            con.execute("DELETE FROM revoked_sessions WHERE exp < ?", (now_epoch,))
+            con.execute(
+                "INSERT OR REPLACE INTO revoked_sessions (jti, exp, revoked_at) VALUES (?, ?, ?)",
+                (jti, int(exp), now_iso),
+            )
+
+    def is_session_jti_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        with self.connection() as con:
+            row = con.execute("SELECT 1 FROM revoked_sessions WHERE jti = ?", (jti,)).fetchone()
+            return row is not None
+
+    def record_audit_event(
+        self,
+        *,
+        category: str,
+        action: str,
+        outcome: str,
+        actor_role: str,
+        client_ip: str,
+        request_id: Optional[str] = None,
+        resource_id: Optional[str] = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        now_iso = utc_now_iso()
+        with self.transaction() as con:
+            con.execute(
+                """
+                INSERT INTO audit_events (
+                    timestamp, category, action, outcome, actor_role, client_ip,
+                    request_id, resource_id, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_iso,
+                    category,
+                    action,
+                    outcome,
+                    actor_role,
+                    client_ip or "unknown",
+                    request_id,
+                    resource_id,
+                    json.dumps(detail or {}, default=str),
+                ),
+            )
+
+    def list_audit_events(self, *, limit: int = 100, category: Optional[str] = None) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 500))
+        with self.connection() as con:
+            if category:
+                rows = con.execute(
+                    "SELECT * FROM audit_events WHERE category = ? ORDER BY event_id DESC LIMIT ?",
+                    (category, safe_limit),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM audit_events ORDER BY event_id DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["detail"] = json.loads(d.pop("detail_json"))
+                out.append(d)
+            return out
 
     def recover_interrupted_runs(self) -> int:
         """Mark any runs left non-terminal across a process restart as INTERRUPTED."""

@@ -475,3 +475,185 @@ def test_dockerfile_env_fails_closed_when_started_without_token(tmp_path: Path) 
     combined = proc.stdout + proc.stderr
     assert "RECONFORGE_AUTH_TOKEN" in combined or "ConfigurationError" in combined
 
+
+def test_persistent_session_revocation_proxy_headers_csrf_caps_and_audit_log(tmp_path: Path) -> None:
+    op_token = "operator-secret-token-0123456789abcdef"
+    ro_token = "readonly-viewer-token-0123456789abcdef"
+    ws = tmp_path / "ws"
+    data_dir = tmp_path / "data"
+    runs_dir = tmp_path / "runs"
+    ws.mkdir(parents=True)
+
+    # 1. Persistent logout revocation survives full app restart & DB reopen
+    cfg_tok = AppSettings(
+        host="0.0.0.0",
+        port=8000,
+        workspace_root=ws,
+        data_root=data_dir,
+        runs_root=runs_dir,
+        auth_mode="token",
+        auth_token=op_token,
+        readonly_token=ro_token,
+        trust_proxy_headers=True,
+        allowed_hosts=["reconforge.internal.local"],
+        allowed_origins=["https://reconforge.internal.local"],
+        max_request_bytes=4096,
+    )
+    app1 = create_app(cfg_tok)
+    saved_cookie = None
+    with TestClient(app1, base_url="https://reconforge.internal.local") as c1:
+        hdrs = {"Origin": "https://reconforge.internal.local", "X-Forwarded-Proto": "https"}
+        login = c1.post("/api/auth/login", json={"token": op_token}, headers=hdrs)
+        assert login.status_code == 200
+        saved_cookie = c1.cookies.get("reconforge_session")
+        assert saved_cookie
+
+        # Security headers + X-Request-ID + HSTS under trusted HTTPS proxy
+        assert login.headers.get("X-Content-Type-Options") == "nosniff"
+        assert login.headers.get("X-Frame-Options") == "DENY"
+        assert login.headers.get("Referrer-Policy") == "no-referrer"
+        assert "object-src 'none'" in (login.headers.get("Content-Security-Policy") or "")
+        assert "max-age=31536000" in (login.headers.get("Strict-Transport-Security") or "")
+        assert login.headers.get("X-Request-ID")
+
+        # Sec-Fetch-Site: cross-site blocked on mutating route
+        csrf_resp = c1.post("/api/auth/logout", headers={**hdrs, "Sec-Fetch-Site": "cross-site"})
+        assert csrf_resp.status_code == 403
+        assert csrf_resp.json()["error"]["code"] == "INVALID_ORIGIN"
+
+        # Oversized payload rejected with 413
+        huge = c1.post(
+            "/api/profiles",
+            headers=hdrs,
+            json={"name": "Big", "description": "x" * 6000, "rules": {}},
+        )
+        assert huge.status_code == 413
+        assert huge.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+        # Invalid feed_name and memory_limit rejected cleanly (422)
+        bad_feed = c1.post(
+            "/api/runs",
+            headers=hdrs,
+            json={
+                "mode": "folder",
+                "pair_overrides": [{"feed_name": "../../evil", "source_path": str(ws / "a.csv"), "target_path": str(ws / "b.csv")}],
+            },
+        )
+        assert bad_feed.status_code == 422
+
+        bad_mem = c1.post(
+            "/api/runs",
+            headers=hdrs,
+            json={"mode": "single", "source_path": "a.csv", "target_path": "b.csv", "rules": {"memory_limit": "999GB"}},
+        )
+        assert bad_mem.status_code == 422
+
+        # Create profile -> verify audit events recorded; viewer denied audit log (403)
+        prof = c1.post("/api/profiles", headers=hdrs, json={"name": "AuditCheck", "description": "", "rules": {}})
+        assert prof.status_code == 201
+
+        audit_op = c1.get("/api/audit/events", headers=hdrs)
+        assert audit_op.status_code == 200
+        actions = {e["action"] for e in audit_op.json()["items"]}
+        assert {"LOGIN", "PROFILE_CREATED"}.issubset(actions)
+
+        audit_ro = c1.get("/api/audit/events", headers={"Host": "reconforge.internal.local", "Authorization": f"Bearer {ro_token}"})
+        assert audit_ro.status_code == 403
+
+        assert c1.post("/api/auth/logout", headers=hdrs).status_code == 200
+
+    # New app instance against same data_dir MUST reject the revoked session cookie!
+    app2 = create_app(cfg_tok)
+    with TestClient(app2, base_url="https://reconforge.internal.local") as c2:
+        c2.cookies.set("reconforge_session", saved_cookie)
+        res = c2.get("/api/profiles")
+        assert res.status_code == 401
+
+    # 2. Proxy X-Forwarded-For enforcement & anti-spoofing in local_loopback mode
+    cfg_proxy_local = AppSettings(
+        host="127.0.0.1",
+        port=8000,
+        workspace_root=ws,
+        data_root=tmp_path / "data_p",
+        runs_root=tmp_path / "runs_p",
+        auth_mode="local_loopback",
+        trust_proxy_headers=True,
+    )
+    app_p = create_app(cfg_proxy_local)
+    with TestClient(app_p, client=("127.0.0.1", 51000)) as pc:
+        # Loopback proxy forwarding remote client IP must be rejected!
+        proxied_remote = pc.get("/api/fs/browse", headers={"X-Forwarded-For": "203.0.113.55"})
+        assert proxied_remote.status_code == 403
+        assert proxied_remote.json()["error"]["code"] == "NON_LOOPBACK_CLIENT_REJECTED"
+    with TestClient(app_p, client=("203.0.113.55", 51000)) as direct_remote:
+        # Remote peer trying to spoof X-Forwarded-For: 127.0.0.1 must still be rejected!
+        spoofed = direct_remote.get("/api/fs/browse", headers={"X-Forwarded-For": "127.0.0.1"})
+        assert spoofed.status_code == 403
+
+
+def test_shard_multi_token_escape_and_redacted_500_errors(tmp_path: Path) -> None:
+    ws = tmp_path / "ws_shard"
+    outside = tmp_path / "outside_secret"
+    ws.mkdir(parents=True)
+    outside.mkdir(parents=True)
+    secret_file = outside / "part_secret.csv"
+    secret_file.write_text("ID,SECRET\n1,TOP_SECRET\n", encoding="utf-8")
+    (ws / "part_1.csv").write_text("ID,SECRET\n1,OK\n", encoding="utf-8")
+    (ws / "tgt.csv").write_text("ID,SECRET\n1,OK\n", encoding="utf-8")
+
+    settings, _ = _make_settings(tmp_path)
+    settings.workspace_root = ws
+    app = create_app(settings)
+
+    @app.get("/api/_test_boom", include_in_schema=False)
+    def _boom():
+        raise RuntimeError(r"C:\secret\internal\db_path_leak")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # Multi-token shard spec mixing allowed and outside paths must fail with 403
+        resp_multi = client.post(
+            "/api/inspect",
+            json={
+                "mode": "shards",
+                "source_path": f"{ws / 'part_*.csv'};{secret_file}",
+                "target_path": str(ws / "tgt.csv"),
+            },
+        )
+        assert resp_multi.status_code == 403
+        assert resp_multi.json()["error"]["code"] == "PATH_ACCESS_DENIED"
+
+        # 500 error must redact internal path/exception strings while returning request_id
+        resp_500 = client.get("/api/_test_boom")
+        assert resp_500.status_code == 500
+        err_body = resp_500.json()["error"]
+        assert "db_path_leak" not in err_body["message"]
+        assert err_body["request_id"]
+
+
+def test_shard_glob_symlink_escape_rejected(tmp_path: Path) -> None:
+    ws = tmp_path / "ws_shard_sym"
+    outside = tmp_path / "outside_sym"
+    ws.mkdir(parents=True)
+    outside.mkdir(parents=True)
+    secret_file = outside / "part_secret.csv"
+    secret_file.write_text("ID,SECRET\n1,TOP_SECRET\n", encoding="utf-8")
+    (ws / "tgt.csv").write_text("ID,SECRET\n1,TOP_SECRET\n", encoding="utf-8")
+
+    link_path = ws / "part_1.csv"
+    try:
+        link_path.symlink_to(secret_file)
+    except OSError:
+        pytest.skip("Symlink creation requires elevated privilege on this Windows host")
+
+    settings, _ = _make_settings(tmp_path)
+    settings.workspace_root = ws
+    app = create_app(settings)
+    with TestClient(app) as client:
+        resp_inspect = client.post(
+            "/api/inspect",
+            json={"mode": "shards", "source_path": str(ws / "part_*.csv"), "target_path": str(ws / "tgt.csv")},
+        )
+        assert resp_inspect.status_code == 403
+        assert resp_inspect.json()["error"]["code"] == "PATH_ACCESS_DENIED"
+
+
