@@ -84,9 +84,12 @@ def build_cyclonedx_sbom(repo_root: Path) -> Dict[str, Any]:
     runtime_pkgs = _parse_pip_lock(runtime_lock)
     dev_pkgs = _parse_pip_lock(dev_lock)
 
-    # Deterministic UUID derived strictly from lockfile bytes
+    # Deterministic UUID derived strictly from LF-normalized lockfile bytes (cross-OS invariant)
+    def _norm_bytes(p: Path) -> bytes:
+        return p.read_bytes().replace(b"\r\n", b"\n")
+
     lock_digest = hashlib.sha256(
-        runtime_lock.read_bytes() + dev_lock.read_bytes() + npm_lock.read_bytes()
+        _norm_bytes(runtime_lock) + _norm_bytes(dev_lock) + _norm_bytes(npm_lock)
     ).hexdigest()
     det_uuid = str(uuid.UUID(lock_digest[:32]))
 

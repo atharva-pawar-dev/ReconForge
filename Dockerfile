@@ -20,8 +20,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install OpenSSL CLI for authenticated AES-256 encrypted backups & create unprivileged user
+# Patch OS security updates, install OpenSSL for encrypted backups & create unprivileged user
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends openssl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -r reconforge && useradd -r -g reconforge -d /app reconforge \
@@ -29,7 +30,9 @@ RUN apt-get update \
     && chown -R reconforge:reconforge /app
 
 COPY requirements-runtime-lock.txt ./
-RUN pip install --no-cache-dir --require-hashes -r requirements-runtime-lock.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements-runtime-lock.txt \
+    && pip uninstall -y setuptools wheel pip \
+    && rm -rf /root/.cache
 
 COPY backend/ ./backend/
 COPY cli.py file_comp_optimized.py ./

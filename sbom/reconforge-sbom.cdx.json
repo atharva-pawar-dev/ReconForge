@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:99a3bc9a-7db4-d346-ae24-ab675c152711",
+  "serialNumber": "urn:uuid:2669b2b8-b53b-d840-78f9-c7b0e30cc4fb",
   "version": 1,
   "metadata": {
     "component": {
@@ -13,7 +13,7 @@
     "properties": [
       {
         "name": "reconforge:lockfiles_sha256",
-        "value": "99a3bc9a7db4d346ae24ab675c15271169a3b59a3c1c873da3fd11f75a1e3aaa"
+        "value": "2669b2b8b53bd84078f9c7b0e30cc4fb8162a3613d6e01f1f2164e48b1e70916"
       },
       {
         "name": "reconforge:python_runtime_packages",
