@@ -104,7 +104,7 @@ Benchmark report names include the tag and refuse to overwrite existing artifact
 
 Full backend/development pins are maintained in `requirements-pins.in`; `requirements-lock.txt` contains hashes for local use and testing. The Docker image uses the smaller runtime-only `requirements-runtime-lock.txt`, generated from `requirements-runtime.in` with the full pins as constraints. Both install paths enforce pip `--require-hashes`.
 
-For local Docker use, run `docker compose up --build`; the Compose port is bound only to host loopback. Do not use `docker run -p 8000:8000` for this unauthenticated service, as Docker normally publishes that port on all host interfaces. The image and Compose runtime have not yet been executed in this environment.
+For local containerized use, run `docker compose up --build` (binds strictly to `127.0.0.1:8000` with `RECONFORGE_AUTH_MODE=token` and auto-initialized `/app/data/.reconforge_token`). For hardened production deployment (`read_only: true`, `cap_drop: [ALL]`, resource limits, JSON logs behind an operator TLS proxy), use [`docker-compose.prod.yml`](docker-compose.prod.yml). Running `docker run` without `RECONFORGE_AUTH_TOKEN` fails closed (`RECONFORGE_AUTH_AUTO_INIT=0`).
 
 ---
 
@@ -112,8 +112,18 @@ For local Docker use, run `docker compose up --build`; the Compose port is bound
 
 - [Baseline Audit](docs/BASELINE_AUDIT.md) — Legacy contract verification and defects repaired.
 - [System Architecture](docs/ARCHITECTURE.md) — Engine design, out-of-core execution, and material assumptions.
-- [Security & Data Handling](docs/SECURITY_AND_DATA_HANDLING.md) — Loopback isolation, allowlists, PII masking scope, and limitations.
-- [Verification Report](docs/VERIFICATION.md) — Exact commands executed, test counts, benchmark measurements, and environment gates.
-- [Production Readiness Ledger](docs/PRODUCTION_READINESS_LEDGER.md) — Current release gates, decision, and prioritized next steps.
+- [Security Threat Model](docs/SECURITY_THREAT_MODEL.md) — Single-workspace deployment profile and OWASP ASVS 5.0 / Top 10 mapping.
+- [Security & Data Handling](docs/SECURITY_AND_DATA_HANDLING.md) — Auth, RBAC, allowlists, PII masking scope, and data handling.
+- [Security Verification](docs/SECURITY_VERIFICATION.md) — Security test, SAST, Trivy, Gitleaks, and SBOM verification matrix.
+- [Data Lifecycle & Retention](docs/DATA_LIFECYCLE_AND_RETENTION.md) — Persistence map, retention schedule, and host encryption guidance.
+- [Deployment Guide](docs/DEPLOYMENT_GUIDE.md) — Windows workstation, Compose dev, and hardened Linux production instructions.
+- [Operations Runbook](docs/OPERATIONS_RUNBOOK.md) — Health/readiness checks, JSON logs, `X-Request-ID`, audit events, and alerts.
+- [Backup & Disaster Recovery](docs/BACKUP_AND_DISASTER_RECOVERY.md) — Encrypted `--backup --encrypt` / `--restore`, RPO/RTO targets, and crash recovery.
+- [Upgrade & Rollback](docs/UPGRADE_AND_ROLLBACK.md) — Safe upgrade, pre-migration snapshot, and rollback procedure.
+- [Incident Response](docs/INCIDENT_RESPONSE.md) — Token compromise, auth abuse, storage exhaustion, and hostile input response.
+- [Capacity & Performance](docs/CAPACITY_AND_PERFORMANCE.md) — Verified benchmarks up to 2.5M rows/side, wide-schema & concurrency bounds.
+- [Verification Report](docs/VERIFICATION.md) — Exact commands executed, test counts, benchmark measurements, and CI gates.
+- [Production Readiness Ledger](docs/PRODUCTION_READINESS_LEDGER.md) — Structured readiness register (`RF-GATE-01`..`18`).
+- [Release Checklist](docs/RELEASE_CHECKLIST.md) — Formal Gates A–H release sign-off checklist.
 - [Known Limitations](docs/KNOWN_LIMITATIONS.md) — Deployment, security, dependency, and performance constraints.
 - [Engineering Changelog](docs/ENGINEERING_CHANGELOG.md) — Verified engineering iterations and baseline history.
