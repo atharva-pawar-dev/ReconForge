@@ -1,0 +1,289 @@
+WEBVTT
+
+1
+00:00:00.320 --> 00:00:06.829
+Every critical data migration carries the same silent risk — two tables can report identical row counts while hiding shifted currencies, rounded decimals, or orphaned accounts underneath.
+
+2
+00:00:07.109 --> 00:00:11.669
+Traditional text diffs break the moment rows arrive out of order, and manual spreadsheet spot checks leave thousands of records unexamined.
+
+3
+00:00:11.949 --> 00:00:16.583
+Teams need mathematical certainty before cutover, with repeatable proof that every Source record landed intact in the Target environment.
+
+4
+00:00:16.863 --> 00:00:21.474
+ReconForge was built to close that confidence gap directly on your workstation, without uploading a single sensitive extract to the cloud.
+
+5
+00:00:22.520 --> 00:00:27.172
+Meet ReconForge — an enterprise data reconciliation studio engineered for speed, precision, and complete local privacy.
+
+6
+00:00:27.452 --> 00:00:32.524
+Inside the Overview dashboard, real metrics summarize your total validations, pass rates, active runs, and any jobs awaiting attention.
+
+7
+00:00:32.804 --> 00:00:38.964
+The organized sidebar places Workspace, Configuration, Analytics, and System views one click away, with instant Light, Dark, and Windows System appearance switching.
+
+8
+00:00:39.244 --> 00:00:44.454
+Everything runs in local DuckDB and SQLite storage on your machine, delivering transparent audit trails from first validation to final sign-off.
+
+9
+00:00:45.520 --> 00:00:51.331
+Let us anchor on two core concepts: Source is your trusted baseline extract from the legacy system, and Target is the newly migrated dataset you want to certify.
+
+10
+00:00:51.611 --> 00:00:56.816
+Instead of fragile line-by-line comparisons, ReconForge aligns every row strictly by its Primary Key so row ordering never triggers false alarms.
+
+11
+00:00:57.096 --> 00:01:04.010
+Before comparing values, the engine normalizes dates, booleans, whitespace, and exact fixed-point decimals across formats from CSV and Excel to Parquet and compressed JSON.
+
+12
+00:01:04.290 --> 00:01:10.012
+The result is crystal clear classification: matched records, missing Source rows, extra Target rows, duplicates, and exact cell-level drift.
+
+13
+00:01:11.080 --> 00:01:16.743
+When you open New Validation, ReconForge guides you through a clean five-step journey: Mode, Inputs, Inspect and Pair, Rules, and Review and Start.
+
+14
+00:01:17.023 --> 00:01:19.780
+Step one helps you match the validation mode to your migration feed architecture.
+
+15
+00:01:20.060 --> 00:01:26.205
+Choose Single File Pair for one focused extract, Bulk Folder Batch to reconcile entire directories simultaneously, or Manifest File for governed multi-feed specs.
+
+16
+00:01:26.485 --> 00:01:31.414
+When source extracts arrive split across storage partitions, Multi-Shard Merge unifies your shards safely before reconciliation begins.
+
+17
+00:01:32.480 --> 00:01:36.826
+In step two, name your validation clearly and pick your Source and Target inputs using native Windows Explorer Browse buttons.
+
+18
+00:01:37.106 --> 00:01:42.270
+Every location you select through the native picker is explicitly authorized for your workspace while respecting backend path validation and symlink safeguards.
+
+19
+00:01:42.550 --> 00:01:46.991
+ReconForge reads your datasets strictly in read-only mode — your original extracts on disk are never modified or overwritten.
+
+20
+00:01:47.271 --> 00:01:50.751
+Once both inputs are in place, you are ready to inspect schemas and discover candidate keys.
+
+21
+00:01:51.800 --> 00:01:55.917
+Clicking Inspect Inputs and Discover Keys launches step three, giving you immediate clarity before committing compute time.
+
+22
+00:01:56.197 --> 00:02:01.776
+ReconForge profiles format, encoding, delimiter, header placement, exact row counts, and any Source-only or Target-only column drift.
+
+23
+00:02:02.056 --> 00:02:07.442
+Beneath the schema profile, the Primary Key Candidates analyzer checks column uniqueness across full datasets and scores composite alternatives automatically.
+
+24
+00:02:07.722 --> 00:02:11.087
+Confirming a genuine unique key here prevents misleading Cartesian mismatches when values change.
+
+25
+00:02:12.160 --> 00:02:17.444
+Step four puts essential validation rules right up front — primary key selection, duplicate key policy, and exact numeric tolerances.
+
+26
+00:02:17.724 --> 00:02:22.574
+Notice duplicate handling defaults safely rather than silently dropping records, ensuring real data-quality issues surface transparently.
+
+27
+00:02:22.854 --> 00:02:28.471
+Need to compare currencies with sub-cent rounding or normalize heterogeneous date formats? Adjust tolerances cleanly in the Rules view without touching engine code.
+
+28
+00:02:28.751 --> 00:02:33.617
+Advanced settings for case sensitivity, column mappings, and PII redaction remain tucked neatly inside an expandable drawer until required.
+
+29
+00:02:34.680 --> 00:02:39.110
+Step five presents a crisp pre-flight summary showing your validation mode, key strategy, inputs, and rule configuration.
+
+30
+00:02:39.390 --> 00:02:45.688
+Every execution creates a brand-new unique run ID, isolated DuckDB working directories, and independent SQLite metadata so prior runs never bleed into new results.
+
+31
+00:02:45.968 --> 00:02:51.224
+When you click Launch Fresh Validation, ReconForge opens your execution directly inside its own dedicated browser tab routed to the exact run URL.
+
+32
+00:02:51.504 --> 00:02:55.404
+You can launch and monitor multiple validations concurrently across separate tabs with complete URL portability.
+
+33
+00:02:56.480 --> 00:03:00.592
+Inside every dedicated run browser tab, the Run Summary header surfaces authoritative metrics persisted on disk.
+
+34
+00:03:00.872 --> 00:03:06.553
+At a glance, inspect the run lifecycle status, execution duration, pair completion tally, discrepancy total, and overall record match rate.
+
+35
+00:03:06.833 --> 00:03:12.221
+Directly beneath it, the Input Summary ledger records exact Source and Target file paths, formats, sizes, and pair coverage for auditability.
+
+36
+00:03:12.501 --> 00:03:16.315
+Notice how the workspace organizes all investigation tools into four focused tabs right below the summary header.
+
+37
+00:03:17.360 --> 00:03:21.100
+The centerpiece of your results tab is the embedded Excel Preview, scoped strictly to the selected file pair.
+
+38
+00:03:21.380 --> 00:03:27.352
+In Horizontal comparison mode, Source cells sit cleanly beside matching Target cells aligned by primary key, with color-coded highlights pinpointing every mismatch or orphan.
+
+39
+00:03:27.632 --> 00:03:32.482
+Prefer examining wide tables without wide scrolling? Toggle Vertical layout to stack the Source row immediately above its Target counterpart.
+
+40
+00:03:32.762 --> 00:03:36.290
+Filter to Failures Only or search any primary key directly to isolate anomalies in milliseconds.
+
+41
+00:03:37.360 --> 00:03:42.307
+Need to see the exact formatted spreadsheet deliverable produced by the reconciliation engine? Switch the preview mode to Generated Workbook.
+
+42
+00:03:42.587 --> 00:03:47.828
+Navigate multi-sheet tabs such as Summary, Diffs, Mismatches, and Orphans with frozen header rows and original backend cell styling intact.
+
+43
+00:03:48.108 --> 00:03:51.932
+When ready to share findings with finance or audit teams, click Download Excel Workbook right from the toolbar.
+
+44
+00:03:52.212 --> 00:03:56.803
+Every sheet in the downloaded `.xlsx` file matches the preview row for row because both are powered by the exact same backend artifact.
+
+45
+00:03:57.880 --> 00:04:04.109
+Real enterprise extracts rarely share clean names — AWS files might begin with CMP prefixes and embedded UUIDs while GCP targets carry archive wrappers.
+
+46
+00:04:04.389 --> 00:04:10.569
+In Bulk Folder Validation, specify custom filename prefixes and environment aliases so ReconForge strips noise cleanly at token boundaries while preserving table names.
+
+47
+00:04:10.849 --> 00:04:16.215
+High-confidence UUID matches pair automatically, probable pairs surface for one-click approval, and unmatched extracts can be assigned one-to-one manually.
+
+48
+00:04:16.495 --> 00:04:20.779
+One batch run then generates pair-isolated Excel previews and workbooks across your entire folder collection simultaneously.
+
+49
+00:04:21.840 --> 00:04:26.505
+Next to Excel Preview sits the dedicated Drift Diagnostics tab — one clean investigation home replacing cluttered side panels.
+
+50
+00:04:26.785 --> 00:04:32.280
+Filter diagnostic checks by All, Critical, Warning, or Passed severity to distinguish systematic transformation bugs from isolated data typos.
+
+51
+00:04:32.560 --> 00:04:36.883
+For instance, ReconForge highlights when numeric variance clusters inside one tax column across dozens of records.
+
+52
+00:04:37.163 --> 00:04:40.765
+Click Inspect in Excel right from a diagnostic card to jump straight to those affected rows inside the preview.
+
+53
+00:04:41.840 --> 00:04:46.153
+Audit teams need both row precision and aggregate balance proof, which is where Control Totals and Schema and Exports come in.
+
+54
+00:04:46.433 --> 00:04:52.499
+Control Totals compares aggregate sums, averages, minimums, maximums, and record counts across numeric columns so you see total financial variance immediately.
+
+55
+00:04:52.779 --> 00:04:58.580
+Switching to Schema and Exports reveals Source-only or Target-only columns side by side alongside per-pair Excel, CSV, HTML, and JSON reports.
+
+56
+00:04:58.860 --> 00:05:02.814
+Together, these four tabs give engineering, operations, and governance teams complete end-to-end evidence.
+
+57
+00:05:03.880 --> 00:05:07.538
+Once engineering fixes a pipeline defect, you never want a rerun to overwrite your historical proof.
+
+58
+00:05:07.818 --> 00:05:12.521
+Click Redo Validation on any completed run to inspect live inputs with SHA-256 checksums before starting a brand-new execution.
+
+59
+00:05:12.801 --> 00:05:18.314
+ReconForge tells you instantly whether inputs are unchanged or modified, lets you review rules if needed, and launches a fresh isolated run linked to its parent ID.
+
+60
+00:05:18.594 --> 00:05:22.334
+Your original baseline stays untouched forever while parent-to-child lineage tracks every remediation cycle.
+
+61
+00:05:23.400 --> 00:05:28.462
+If folders changed on disk outside the app, click Refresh Cache in the top utility bar to clear stale client caches and request fresh backend state.
+
+62
+00:05:28.742 --> 00:05:33.557
+Behind the scenes, cache refresh also prunes expired temporary DuckDB spill artifacts while strictly protecting active jobs.
+
+63
+00:05:33.837 --> 00:05:40.199
+Just as important is what Refresh Cache leaves completely untouched — your Saved Profiles, authorized locations, theme preferences, and completed run history stay safe.
+
+64
+00:05:40.479 --> 00:05:44.751
+That clear boundary between disposable scratch state and durable audit storage keeps ReconForge dependable under heavy load.
+
+65
+00:05:45.800 --> 00:05:51.858
+Across multiple UAT cycles, three workspace hubs tie your operations together: Saved Profiles, History and Trends, and Reports and Exports.
+
+66
+00:05:52.138 --> 00:05:56.762
+Save verified primary key rules and numeric tolerances as a named profile so recurring weekly runs launch with identical governance.
+
+67
+00:05:57.042 --> 00:06:01.628
+Monitor long-term migration convergence in History and Trends, clicking any past run to reopen its dedicated results browser tab.
+
+68
+00:06:01.908 --> 00:06:06.988
+Visit Reports and Exports anytime for a centralized library of certified `.xlsx`, HTML, and audit JSON deliverables.
+
+69
+00:06:08.040 --> 00:06:14.547
+Whenever an unexpected extract quirk arises, the redesigned Help and Learning Centre offers interactive guides, searchable troubleshooting steps, and an explicit capability matrix.
+
+70
+00:06:14.826 --> 00:06:18.798
+Check Authorized Input Locations under Settings and Appearance whenever you want to audit or revoke folder access grants.
+
+71
+00:06:19.078 --> 00:06:25.213
+By design, ReconForge binds locally to loopback, verifies operator tokens when enabled, validates paths cleanly, and guarantees zero silent mutations.
+
+72
+00:06:25.493 --> 00:06:31.284
+With confidence in your datasets, your primary keys, and every discrepancy explained — you are ready to certify your next migration cleanly with ReconForge.
