@@ -24,17 +24,26 @@ ReconForge compares source and target datasets during enterprise data migrations
 
 ---
 
-## Quick Start (Windows Local Web Application)
+## Quick Start (Windows Desktop & Local Web Application)
 
 Launch the full local application bound strictly to `http://127.0.0.1:8000`:
 
-The Windows launcher requires Python 3.11+. Node.js 22.13+ is required when the frontend bundle must be built; Node.js 24 LTS is the verified frontend build/test runtime.
+The Windows launcher requires Python 3.11+. Node.js 22.13+ is required only if rebuilding a missing frontend bundle; pre-built `frontend/dist` assets are served automatically.
 
 ```powershell
+# Option 1 — Create Desktop & Start Menu shortcuts (one-click silent launch + System Tray Stop):
+powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
+
+# Option 2 — Install into %LOCALAPPDATA%\ReconForge (data-preserving uninstall supported):
+powershell -ExecutionPolicy Bypass -File .\install_windows.ps1 -InstallDir "$env:LOCALAPPDATA\ReconForge" -InitializeVenv
+
+# Option 3 — Terminal / CLI launcher & safe shutdown:
 .\run_reconforge.bat
-# Or via PowerShell directly:
-powershell -ExecutionPolicy Bypass -File .\run_reconforge.ps1
+powershell -ExecutionPolicy Bypass -File .\run_reconforge.ps1 -Status
+powershell -ExecutionPolicy Bypass -File .\run_reconforge.ps1 -Stop
 ```
+
+See [Windows Desktop & Installer Guide](docs/WINDOWS_DESKTOP_GUIDE.md) for shortcut usage, standalone uninstall behavior, and port/startup troubleshooting.
 
 Once open at `http://127.0.0.1:8000`:
 1. Click **Generate & Load 8-Feed Demo** in the top bar to generate and inspect the deterministic 8-feed migration dataset (`Customers`, `Orders`, `Invoices`, `Inventory`, `GL_Entries`, `Shipments`, `Products`, `Tax_Rates` + orphan source file).
