@@ -3,12 +3,16 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, EqualNot, Filter, Loader2, Search, Slash } from "lucide-react";
 import { apiClient } from "../api/client";
 import type { DiffQueryResponse, DiffRowItem } from "../api/types";
+import { GlidingSegmented } from "./GlidingSegmented";
 import { StatusBadge } from "./StatusBadge";
 
 interface VirtualizedDiffGridProps {
   runId: string;
   pairIndex: number;
   columnMismatches: Record<string, number>;
+  requestedStatus?: string;
+  requestedColumn?: string;
+  filterToken?: number;
 }
 
 const STATUS_OPTIONS = [
@@ -22,10 +26,15 @@ const STATUS_OPTIONS = [
   { value: "INVALID_KEY_IN_TARGET_B", label: "INVALID_KEY_IN_TARGET_B" },
 ];
 
+type QuickSeverity = "all" | "VALUE_MISMATCH" | "ONLY_IN_SRC" | "ONLY_IN_TGT";
+
 export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
   runId,
   pairIndex,
   columnMismatches,
+  requestedStatus,
+  requestedColumn,
+  filterToken,
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [columnFilter, setColumnFilter] = useState<string>("");
@@ -36,6 +45,7 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
   const [rows, setRows] = useState<DiffRowItem[]>([]);
   const [keys, setKeys] = useState<string[]>([]);
   const [columns, setColumns] = useState<string[]>([]);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
   const [total, setTotal] = useState<number>(0);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -51,6 +61,13 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
     setPkInput("");
     setPkSearch("");
   }, [runId, pairIndex]);
+
+  // Apply external filter requests from diagnostic cards cleanly
+  useEffect(() => {
+    if (!filterToken) return;
+    if (requestedStatus !== undefined) setStatusFilter(requestedStatus);
+    if (requestedColumn !== undefined) setColumnFilter(requestedColumn);
+  }, [filterToken, requestedStatus, requestedColumn]);
 
   const fetchPage = useCallback(
     async (cursor: number, append: boolean) => {
@@ -71,6 +88,7 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
         });
         setKeys(res.keys);
         setColumns(res.columns);
+        setStatusCounts(res.status_counts ?? {});
         setTotal(res.total);
         setNextCursor(res.next_cursor);
         setRows((prev) => (append ? [...prev, ...res.rows] : res.rows));
@@ -104,102 +122,137 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
   };
 
   const mismatchColsList = Object.entries(columnMismatches).sort((a, b) => b[1] - a[1]);
+  const quickMode: QuickSeverity =
+    statusFilter === "VALUE_MISMATCH" || statusFilter === "ONLY_IN_SRC" || statusFilter === "ONLY_IN_TGT"
+      ? statusFilter
+      : "all";
 
   return (
     <div className="space-y-3" data-testid="virtualized-diff-explorer">
-      {/* Server-Side Filter Toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
-          <Filter className="h-3.5 w-3.5" />
-          Filters
+      {/* KROMA-styled Ceramic Filter Toolbar & Quick Severity Segmented Pills */}
+      <div className="rf-ceramic rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <GlidingSegmented<QuickSeverity>
+            ariaLabel="Quick discrepancy severity filter"
+            value={quickMode}
+            onChange={(next) => setStatusFilter(next === "all" ? "" : next)}
+            options={[
+              { id: "all", label: "All Discrepancies" },
+              {
+                id: "VALUE_MISMATCH",
+                label: "Critical Mismatches",
+                dotColor: "var(--rf-vermilion)",
+                count: statusCounts.VALUE_MISMATCH,
+              },
+              {
+                id: "ONLY_IN_SRC",
+                label: "Missing in Target",
+                dotColor: "var(--rf-marigold)",
+                count: statusCounts.ONLY_IN_SRC,
+              },
+              {
+                id: "ONLY_IN_TGT",
+                label: "Missing in Source",
+                dotColor: "var(--rf-orchid)",
+                count: statusCounts.ONLY_IN_TGT,
+              },
+            ]}
+          />
+
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--rf-text-secondary)] cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="failing-cols-only-toggle"
+              checked={failingColsOnly}
+              onChange={(e) => setFailingColsOnly(e.target.checked)}
+              className="rounded border-[var(--rf-border-strong)] text-[var(--rf-accent)]"
+            />
+            Show failing columns only
+          </label>
         </div>
 
-        <select
-          aria-label="Filter by discrepancy status"
-          data-testid="diff-status-filter"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-        >
-          {STATUS_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter by mismatching column"
-          data-testid="diff-column-filter"
-          value={columnFilter}
-          onChange={(e) => setColumnFilter(e.target.value)}
-          className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-        >
-          <option value="">All Compared Columns ({columns.length})</option>
-          {mismatchColsList.map(([col, cnt]) => (
-            <option key={col} value={col}>
-              {col} ({cnt.toLocaleString()} mismatches)
-            </option>
-          ))}
-        </select>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPkSearch(pkInput.trim());
-          }}
-          className="flex items-center gap-1"
-        >
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              aria-label="Search primary key"
-              data-testid="diff-pk-search"
-              placeholder="Search PK value..."
-              value={pkInput}
-              onChange={(e) => setPkInput(e.target.value)}
-              className="w-44 rounded border border-slate-300 bg-slate-50 py-1.5 pl-7 pr-2 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--rf-text-secondary)]">
+            <Filter className="h-3.5 w-3.5" />
+            Refinements
           </div>
-          <button
-            type="submit"
-            data-testid="diff-pk-submit"
-            className="rounded border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-          >
-            Apply
-          </button>
-          {(statusFilter || columnFilter || pkSearch || failingColsOnly) && (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("");
-                setColumnFilter("");
-                setPkInput("");
-                setPkSearch("");
-                setFailingColsOnly(false);
-              }}
-              className="px-2 py-1.5 text-xs text-sky-600 hover:underline dark:text-sky-400"
-            >
-              Reset
-            </button>
-          )}
-        </form>
 
-        <label className="ml-auto inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            data-testid="failing-cols-only-toggle"
-            checked={failingColsOnly}
-            onChange={(e) => setFailingColsOnly(e.target.checked)}
-            className="rounded border-slate-300 text-sky-600"
-          />
-          Show failing columns only
-        </label>
+          <select
+            aria-label="Filter by discrepancy status"
+            data-testid="diff-status-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2.5 py-1.5 text-xs font-medium text-[var(--rf-text)]"
+          >
+            {STATUS_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by mismatching column"
+            data-testid="diff-column-filter"
+            value={columnFilter}
+            onChange={(e) => setColumnFilter(e.target.value)}
+            className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2.5 py-1.5 text-xs font-medium text-[var(--rf-text)]"
+          >
+            <option value="">All Compared Columns ({columns.length})</option>
+            {mismatchColsList.map(([col, cnt]) => (
+              <option key={col} value={col}>
+                {col} ({cnt.toLocaleString()} mismatches)
+              </option>
+            ))}
+          </select>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPkSearch(pkInput.trim());
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--rf-text-muted)]" />
+              <input
+                type="text"
+                aria-label="Search primary key"
+                data-testid="diff-pk-search"
+                placeholder="Search PK value..."
+                value={pkInput}
+                onChange={(e) => setPkInput(e.target.value)}
+                className="w-44 rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] py-1.5 pl-8 pr-2 text-xs font-mono text-[var(--rf-text)]"
+              />
+            </div>
+            <button
+              type="submit"
+              data-testid="diff-pk-submit"
+              className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-pill)] px-3 py-1.5 text-xs font-semibold text-[var(--rf-text)] hover:bg-[var(--rf-pill-hover)]"
+            >
+              Apply
+            </button>
+            {(statusFilter || columnFilter || pkSearch || failingColsOnly) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("");
+                  setColumnFilter("");
+                  setPkInput("");
+                  setPkSearch("");
+                  setFailingColsOnly(false);
+                }}
+                className="px-2 py-1.5 text-xs font-semibold text-[var(--rf-accent)] hover:underline"
+              >
+                Reset
+              </button>
+            )}
+          </form>
+        </div>
       </div>
 
       {/* Pagination & Count Summary Strip */}
-      <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+      <div className="flex items-center justify-between text-xs text-[var(--rf-text-secondary)]">
         <span className="tabular-nums">
           Loaded <strong>{rows.length.toLocaleString()}</strong> of{" "}
           <strong data-testid="diff-total-count">{total.toLocaleString()}</strong> matching discrepancy record(s)
@@ -210,7 +263,7 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
             type="button"
             disabled={loadingMore}
             onClick={() => void fetchPage(nextCursor, true)}
-            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+            className="rounded-full border border-[var(--rf-border-strong)] bg-[var(--rf-surface-strong)] px-3 py-1 text-xs font-semibold hover:bg-[var(--rf-pill)] disabled:opacity-50"
           >
             {loadingMore ? "Loading next batch..." : "Load More (+100)"}
           </button>
@@ -218,20 +271,20 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
       </div>
 
       {error && (
-        <div className="rounded border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200">
           {error}
         </div>
       )}
 
       {/* Virtualized Discrepancy Container */}
-      <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="rf-ceramic-strong rounded-2xl overflow-hidden">
         {loading ? (
-          <div className="flex items-center justify-center gap-2 p-12 text-xs text-slate-500">
+          <div className="flex items-center justify-center gap-2 p-12 text-xs text-[var(--rf-text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
             Querying persistent DuckDB diff store...
           </div>
         ) : rows.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-500">
+          <div className="p-10 text-center text-xs text-[var(--rf-text-muted)]">
             Zero discrepancies match the current filter criteria.
           </div>
         ) : (
@@ -242,7 +295,7 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
             data-testid="diff-virtual-viewport"
           >
             {/* Sticky Header */}
-            <div className="sticky top-0 z-10 grid grid-cols-12 border-b border-slate-200 bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/95 dark:text-slate-200">
+            <div className="sticky top-0 z-10 grid grid-cols-12 border-b border-[var(--rf-border)] bg-[var(--rf-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--rf-text-secondary)] backdrop-blur">
               <div className="col-span-1">#</div>
               <div className="col-span-2">Primary Key ({keys.join(", ")})</div>
               <div className="col-span-2">Status</div>
@@ -274,12 +327,12 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
                       width: "100%",
                       transform: `translateY(${virtualRow.start}px)`,
                     }}
-                    className="grid grid-cols-12 items-start border-b border-slate-100 px-3 py-2 text-xs hover:bg-slate-50/70 dark:border-slate-800/80 dark:hover:bg-slate-800/30"
+                    className="grid grid-cols-12 items-start border-b border-[var(--rf-border)] px-3 py-2 text-xs hover:bg-[var(--rf-pill)]"
                   >
-                    <div className="col-span-1 font-mono text-slate-400 tabular-nums">
+                    <div className="col-span-1 font-mono text-[var(--rf-text-muted)] tabular-nums">
                       {item.diff_id}
                     </div>
-                    <div className="col-span-2 pr-2 font-mono font-semibold text-slate-900 dark:text-slate-100 break-all">
+                    <div className="col-span-2 pr-2 font-mono font-semibold text-[var(--rf-text)] break-all">
                       {item.pk_text}
                     </div>
                     <div className="col-span-2 pr-2">
@@ -291,18 +344,16 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
                         const isColMatch = isPaired && !diffSet.has(col);
 
                         if (!isPaired) {
-                          // Orphan / duplicate / invalid-key neutral slate formatting (never green!)
-                          const presentVal =
-                            item.status.includes("TGT") ? pairVal.target : pairVal.source;
+                          const presentVal = item.status.includes("TGT") ? pairVal.target : pairVal.source;
                           return (
                             <div
                               key={col}
-                              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-muted)] px-2 py-1 font-mono text-[11px] text-[var(--rf-text-secondary)]"
                             >
-                              <Slash className="h-3 w-3 text-slate-400" aria-label="Unpaired" />
+                              <Slash className="h-3 w-3 text-[var(--rf-text-muted)]" aria-label="Unpaired" />
                               <span className="font-semibold">{col}:</span>
                               <span>{presentVal ?? "NULL"}</span>
-                              <span className="text-[10px] uppercase text-slate-500">(ORPHAN)</span>
+                              <span className="text-[10px] uppercase opacity-75">(ORPHAN)</span>
                             </div>
                           );
                         }
@@ -311,14 +362,14 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
                           return (
                             <div
                               key={col}
-                              className="inline-flex items-center gap-1.5 rounded border border-rose-300 bg-rose-50 px-2 py-1 font-mono text-[11px] text-rose-900 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2 py-1 font-mono text-[11px] text-rose-800 dark:text-rose-200"
                             >
-                              <EqualNot className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-label="Mismatch" />
+                              <EqualNot className="h-3.5 w-3.5 text-rose-500 shrink-0" aria-label="Mismatch" />
                               <span className="font-semibold">{col}:</span>
-                              <span className="line-through opacity-80">{pairVal.source ?? "NULL"}</span>
+                              <span className="line-through opacity-75">{pairVal.source ?? "NULL"}</span>
                               <span>&rarr;</span>
                               <span className="font-bold">{pairVal.target ?? "NULL"}</span>
-                              <span className="text-[10px] font-sans font-semibold uppercase text-rose-700 dark:text-rose-300">
+                              <span className="text-[10px] font-sans font-semibold uppercase opacity-80">
                                 [MISMATCH]
                               </span>
                             </div>
@@ -329,9 +380,9 @@ export const VirtualizedDiffGrid: React.FC<VirtualizedDiffGridProps> = ({
                           return (
                             <div
                               key={col}
-                              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] text-emerald-800 dark:text-emerald-300"
                             >
-                              <Check className="h-3 w-3 text-emerald-600 shrink-0" aria-label="Match" />
+                              <Check className="h-3 w-3 text-emerald-500 shrink-0" aria-label="Match" />
                               <span className="font-medium">{col}:</span>
                               <span>{pairVal.source ?? "NULL"}</span>
                             </div>

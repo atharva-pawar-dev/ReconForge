@@ -1,12 +1,16 @@
 /** Typed HTTP & WebSocket client for ReconForge local backend. */
 import type {
   AuthSessionResponse,
+  CacheRefreshResponse,
   DemoGenerateResponse,
   DiffQueryResponse,
   FsBrowseResponse,
+  FsGrantsResponse,
   HealthResponse,
   InspectResponse,
+  PairExcelPreviewResponse,
   ReadyResponse,
+  RerunPreflightResponse,
   RuleSettings,
   RunArtifact,
   RunComparisonResponse,
@@ -30,8 +34,10 @@ export class ApiError extends Error {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
   const res = await fetch(url, {
     ...init,
+    cache: init?.cache ?? (method === "GET" ? "no-store" : undefined),
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -82,6 +88,31 @@ export const apiClient = {
     return requestJson<FsBrowseResponse>(`/api/fs/browse${qs}`);
   },
 
+  pickNativePath: (payload: {
+    kind: "file" | "directory";
+    filter_preset?: "data" | "manifest" | "any";
+    initial_path?: string;
+    title?: string;
+  }) =>
+    requestJson<{
+      cancelled: boolean;
+      path: string | null;
+      name: string | null;
+      kind: "file" | "directory";
+      size_bytes: number | null;
+      grant_id?: string | null;
+    }>("/api/fs/pick", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getFsGrants: () => requestJson<FsGrantsResponse>("/api/fs/grants"),
+
+  revokeFsGrant: (grantId: string) =>
+    requestJson<{ revoked: boolean; grant_id: string }>(`/api/fs/grants/${encodeURIComponent(grantId)}`, {
+      method: "DELETE",
+    }),
+
   generateDemo: (seed = 42, rowsPerFeed = 120) =>
     requestJson<DemoGenerateResponse>("/api/demo/generate", {
       method: "POST",
@@ -94,6 +125,7 @@ export const apiClient = {
     target_path?: string;
     manifest_path?: string;
     pair_prefixes?: string[];
+    environment_aliases?: string[];
     header_override_src?: boolean | null;
     header_override_tgt?: boolean | null;
     delimiter_override_src?: string | null;
@@ -119,11 +151,52 @@ export const apiClient = {
       key_override: string[];
     }[];
     profile_id?: string | null;
+    rerun_of_run_id?: string | null;
+    idempotency_key?: string;
     rules: RuleSettings;
-  }) =>
-    requestJson<{ run_id: string; status: string; run: RunRecord }>("/api/runs", {
+  }) => {
+    const { idempotency_key, ...rest } = payload;
+    return requestJson<{ run_id: string; status: string; run: RunRecord }>("/api/runs", {
       method: "POST",
-      body: JSON.stringify(payload),
+      headers: idempotency_key ? { "X-Idempotency-Key": idempotency_key } : undefined,
+      body: JSON.stringify({ ...rest, idempotency_key }),
+    });
+  },
+
+  getRerunPreflight: (runId: string) =>
+    requestJson<RerunPreflightResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/rerun-preflight`
+    ),
+
+  rerunValidation: (
+    runId: string,
+    payload?: {
+      name?: string;
+      pair_overrides?: {
+        feed_name: string;
+        source_path: string;
+        target_path: string;
+        included: boolean;
+        key_override: string[];
+      }[];
+      rules?: RuleSettings;
+      idempotency_key?: string;
+    }
+  ) =>
+    requestJson<{ run_id: string; status: string; run: RunRecord }>(
+      `/api/runs/${encodeURIComponent(runId)}/rerun`,
+      {
+        method: "POST",
+        headers: payload?.idempotency_key
+          ? { "X-Idempotency-Key": payload.idempotency_key }
+          : undefined,
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
+
+  refreshCache: () =>
+    requestJson<CacheRefreshResponse>("/api/system/refresh-cache", {
+      method: "POST",
     }),
 
   listRuns: (params?: {
@@ -190,6 +263,32 @@ export const apiClient = {
     requestJson<{ run_id: string; artifacts: RunArtifact[] }>(
       `/api/runs/${encodeURIComponent(runId)}/artifacts`
     ),
+
+  getPairExcelPreview: (
+    runId: string,
+    pairIndex: number,
+    params?: {
+      sheet?: string;
+      offset?: number;
+      limit?: number;
+      only_failures?: boolean;
+      status?: string;
+      search?: string;
+      signal?: AbortSignal;
+    }
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.sheet) sp.set("sheet", params.sheet);
+    sp.set("offset", String(params?.offset ?? 0));
+    sp.set("limit", String(params?.limit ?? 200));
+    if (params?.only_failures) sp.set("only_failures", "true");
+    if (params?.status) sp.set("status", params.status);
+    if (params?.search) sp.set("search", params.search);
+    return requestJson<PairExcelPreviewResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/pairs/${pairIndex}/excel-preview?${sp.toString()}`,
+      { signal: params?.signal }
+    );
+  },
 
   listProfiles: () => requestJson<{ items: SavedProfile[] }>("/api/profiles"),
 

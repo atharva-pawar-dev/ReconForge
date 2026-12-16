@@ -43,6 +43,7 @@ export function useRunTelemetry(runId: string | null): TelemetryState {
 
   useEffect(() => {
     activeRunIdRef.current = runId;
+    setRun(null);
     setEvents([]);
     lastSeqRef.current = 0;
     setWsConnected(false);
