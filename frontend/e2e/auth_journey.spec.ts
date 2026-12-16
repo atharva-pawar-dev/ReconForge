@@ -129,26 +129,34 @@ test("Authenticated token-mode full journey: login gate, viewer RBAC, run, diffs
     await expect(page.getByTestId("logout-btn")).toContainText("Sign Out (operator)");
     await expect(page.getByTestId("generate-demo-btn")).toBeVisible();
 
-    // 5. Generate demo files, configure rules, execute reconciliation
+    // 5. Generate demo files, configure rules, execute reconciliation (opens run-specific browser tab)
     await page.getByTestId("generate-demo-btn").click();
     await expect(page.getByTestId("folder-pairing-table")).toBeVisible({ timeout: 25_000 });
     await page.getByTestId("open-rule-studio-btn").click();
     await page.getByTestId("abs-tol-input").fill("0.001");
-    await page.getByTestId("rule-studio-launch-btn").click();
+    const [runPage] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.getByTestId("rule-studio-launch-btn").click(),
+    ]);
+    await runPage.waitForLoadState("domcontentloaded");
+    await expect(runPage).toHaveURL(/\/validation-runs\/run_/);
 
-    // 6. Inspect results scorecard and Invoices discrepancies
-    await expect(page.getByTestId("batch-scorecard-table")).toBeVisible({ timeout: 45_000 });
-    await page.getByTestId("scorecard-feed-Invoices").click();
-    await expect(page.getByTestId("virtualized-diff-explorer")).toBeVisible();
-    await expect(page.getByTestId("diff-total-count")).toHaveText("50");
+    // 6. Inspect results scorecard and Invoices Excel output workbook inside the run tab
+    await expect(runPage.getByTestId("batch-scorecard-table")).toBeVisible({ timeout: 45_000 });
+    await runPage.getByTestId("scorecard-feed-Invoices").click();
+    await expect(runPage.getByTestId("pair-excel-preview")).toBeVisible();
+    await expect(runPage.getByTestId("excel-pair-banner")).toContainText("Invoices");
+    await expect(runPage.getByTestId("excel-grid-viewport")).toContainText("VALUE_MISMATCH");
 
-    // 7. Export audit HTML report
-    const dlPromise = page.waitForEvent("download");
-    await page.getByTestId("pair-download-audit_html").click();
+    // 7. Export audit HTML report from Schema & Exports tab
+    await runPage.getByTestId("pair-tab-schema_artifacts").click();
+    const dlPromise = runPage.waitForEvent("download");
+    await runPage.getByTestId("pair-download-audit_html").click();
     const download = await dlPromise;
     const dlPath = await download.path();
     expect(dlPath).toBeTruthy();
     expect(fs.readFileSync(dlPath!, "utf-8")).toContain("ReconForge Reconciliation Audit Record");
+    await runPage.close();
 
     // 8. Navigate to run history
     await page.getByTestId("nav-history").click();
