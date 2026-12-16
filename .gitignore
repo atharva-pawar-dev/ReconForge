@@ -23,12 +23,14 @@ playwright-report/
 test-results/
 
 # Application runtime data, databases, runs, spill, and logs
-data/
-runs/
-logs/
-tmp/
-temp/
-spill/
+/data/
+/runs/
+/logs/
+/tmp/
+/temp/
+/spill/
+assets/tutorial/narration/.cache_manifest.json
+assets/tutorial/narration/*.raw_dl.*
 duckdb_recon_*/
 *.duckdb
 *.duckdb.wal

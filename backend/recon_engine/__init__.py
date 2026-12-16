@@ -4,10 +4,12 @@ from __future__ import annotations
 from .batch import (
     KPI_DEFINITIONS,
     build_configs_from_dict_list,
+    discover_directory_pairs_detailed,
     execute_single_pair,
     extract_file_stems,
     get_next_version_dir,
     load_manifest_jobs,
+    normalize_dataset_filename,
     pair_directory_files,
     plan_worker_resource_budget,
     propose_directory_pairs,

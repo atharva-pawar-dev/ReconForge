@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 4
 
 RUN_STATES = (
     "QUEUED",
@@ -251,6 +253,50 @@ class MetadataDatabase:
                     (utc_now_iso(),),
                 )
 
+            if cur_ver < 3:
+                con.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS authorized_locations (
+                        grant_id TEXT PRIMARY KEY,
+                        path TEXT NOT NULL UNIQUE,
+                        kind TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        last_used_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_auth_loc_kind ON authorized_locations(kind);
+                    CREATE INDEX IF NOT EXISTS idx_auth_loc_last_used ON authorized_locations(last_used_at DESC);
+                    """
+                )
+                con.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?)",
+                    (utc_now_iso(),),
+                )
+
+            if cur_ver < 4:
+                existing_cols = {
+                    str(r["name"]).lower()
+                    for r in con.execute("PRAGMA table_info(runs)").fetchall()
+                }
+                if "rerun_of_run_id" not in existing_cols:
+                    con.execute("ALTER TABLE runs ADD COLUMN rerun_of_run_id TEXT")
+                if "idempotency_key" not in existing_cols:
+                    con.execute("ALTER TABLE runs ADD COLUMN idempotency_key TEXT")
+                if "input_manifest_json" not in existing_cols:
+                    con.execute("ALTER TABLE runs ADD COLUMN input_manifest_json TEXT")
+                con.executescript(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_runs_rerun_of ON runs(rerun_of_run_id);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_idempotency
+                        ON runs(idempotency_key) WHERE idempotency_key IS NOT NULL;
+                    """
+                )
+                con.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?)",
+                    (utc_now_iso(),),
+                )
+
         return self.recover_interrupted_runs()
 
     def get_schema_version(self) -> int:
@@ -386,6 +432,9 @@ class MetadataDatabase:
         engine_version: str,
         total_pairs: int,
         output_dir: str,
+        rerun_of_run_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        input_manifest: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         now = utc_now_iso()
         with self.transaction() as con:
@@ -394,8 +443,9 @@ class MetadataDatabase:
                 INSERT INTO runs (
                     run_id, name, mode, status, outcome, profile_id,
                     config_json, config_fingerprint, engine_version,
-                    created_at, total_pairs, output_dir
-                ) VALUES (?, ?, ?, 'QUEUED', NULL, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, total_pairs, output_dir,
+                    rerun_of_run_id, idempotency_key, input_manifest_json
+                ) VALUES (?, ?, ?, 'QUEUED', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -408,9 +458,32 @@ class MetadataDatabase:
                     now,
                     total_pairs,
                     output_dir,
+                    rerun_of_run_id,
+                    idempotency_key,
+                    json.dumps(input_manifest, default=str) if input_manifest is not None else None,
                 ),
             )
         return self.get_run(run_id)  # type: ignore[return-value]
+
+    def get_run_by_idempotency_key(self, idempotency_key: str) -> Optional[Dict[str, Any]]:
+        clean = (idempotency_key or "").strip()
+        if not clean:
+            return None
+        with self.connection() as con:
+            row = con.execute(
+                "SELECT run_id FROM runs WHERE idempotency_key = ?",
+                (clean,),
+            ).fetchone()
+            if not row:
+                return None
+            return self.get_run(row["run_id"], include_details=True)
+
+    def count_active_runs(self) -> int:
+        with self.connection() as con:
+            row = con.execute(
+                "SELECT COUNT(*) FROM runs WHERE status IN ('QUEUED', 'RUNNING', 'CANCEL_REQUESTED')"
+            ).fetchone()
+            return int(row[0]) if row else 0
 
     def transition_run_state(
         self,
@@ -423,6 +496,7 @@ class MetadataDatabase:
         elapsed_seconds: Optional[float] = None,
         metrics_update: Optional[Dict[str, Any]] = None,
         summary_dict: Optional[Dict[str, Any]] = None,
+        input_manifest_update: Optional[Dict[str, Any]] = None,
     ) -> str:
         now = utc_now_iso()
         with self.transaction() as con:
@@ -462,6 +536,9 @@ class MetadataDatabase:
             if summary_dict is not None:
                 fields.append("summary_json = ?")
                 params.append(json.dumps(summary_dict, default=str))
+            if input_manifest_update is not None:
+                fields.append("input_manifest_json = ?")
+                params.append(json.dumps(input_manifest_update, default=str))
 
             if metrics_update:
                 allowed_metric_cols = {
@@ -609,7 +686,12 @@ class MetadataDatabase:
                     ),
                 )
 
-    def get_run(self, run_id: str, include_details: bool = True) -> Optional[Dict[str, Any]]:
+    def get_run(
+        self,
+        run_id: str,
+        include_details: bool = True,
+        sanitize_manifest_paths: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         with self.connection() as con:
             r = con.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
             if not r:
@@ -618,6 +700,35 @@ class MetadataDatabase:
             out["config"] = json.loads(out.pop("config_json"))
             raw_sum = out.pop("summary_json", None)
             out["summary"] = json.loads(raw_sum) if raw_sum else None
+            raw_im = out.pop("input_manifest_json", None)
+            if raw_im:
+                im = json.loads(raw_im)
+                enriched_files = []
+                for f in im.get("files", []):
+                    fc = dict(f)
+                    pk = fc.get("path_key")
+                    fc["currently_available"] = bool(pk and os.path.isfile(pk))
+                    if "file_format" not in fc:
+                        fc["file_format"] = Path(fc.get("name", "")).suffix.lstrip(".").upper() or "FILE"
+                    if sanitize_manifest_paths:
+                        fc.pop("path_key", None)
+                    enriched_files.append(fc)
+                im["files"] = enriched_files
+                if sanitize_manifest_paths:
+                    # Also strip path_key inside legacy config fields if present? No, config is echoed intentionally cleanly,
+                    # just strip raw path_key on manifest entries.
+                    pass
+                out["input_manifest"] = im
+            else:
+                out["input_manifest"] = None
+
+            if include_details:
+                child_rows = con.execute(
+                    "SELECT run_id, name, status, outcome, created_at FROM runs "
+                    "WHERE rerun_of_run_id = ? ORDER BY created_at DESC LIMIT 20",
+                    (run_id,),
+                ).fetchall()
+                out["child_reruns"] = [dict(cr) for cr in child_rows]
 
             if include_details:
                 pair_rows = con.execute(
@@ -645,6 +756,25 @@ class MetadataDatabase:
                 (run_id, int(pair_index)),
             ).fetchone()
             return row["diff_db_path"] if row and row["diff_db_path"] else None
+
+    def get_run_pair_source_paths(self, run_id: str) -> List[Dict[str, Any]]:
+        """Internal backend helper returning pair source/target paths for rerun preflight."""
+        with self.connection() as con:
+            rows = con.execute(
+                "SELECT pair_index, feed_name, source_file, target_file, keys_json "
+                "FROM run_pairs WHERE run_id = ? ORDER BY pair_index ASC",
+                (run_id,),
+            ).fetchall()
+            return [
+                {
+                    "pair_index": int(r["pair_index"]),
+                    "feed_name": r["feed_name"],
+                    "source_file": r["source_file"],
+                    "target_file": r["target_file"],
+                    "keys": json.loads(r["keys_json"]),
+                }
+                for r in rows
+            ]
 
     def list_runs(
         self,
@@ -686,6 +816,7 @@ class MetadataDatabase:
                 d = dict(r)
                 d["config"] = json.loads(d.pop("config_json"))
                 d.pop("summary_json", None)
+                d.pop("input_manifest_json", None)
                 d.pop("output_dir", None)
                 items.append(d)
             return total, items
@@ -762,3 +893,69 @@ class MetadataDatabase:
         d = dict(row)
         d["rules"] = json.loads(d.pop("rules_json"))
         return d
+
+    # ------------------------------------------------------------------
+    # USER-AUTHORISED INPUT LOCATIONS (SCOPED FILESYSTEM GRANTS)
+    # ------------------------------------------------------------------
+    def list_authorized_locations(self) -> List[Dict[str, Any]]:
+        with self.connection() as con:
+            rows = con.execute(
+                "SELECT grant_id, path, kind, source, label, created_at, last_used_at "
+                "FROM authorized_locations ORDER BY last_used_at DESC, created_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_authorized_location(
+        self,
+        *,
+        path: str,
+        kind: str,
+        source: str = "native_picker",
+        label: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_path = str(path)
+        clean_kind = "directory" if kind == "directory" else "file"
+        clean_label = (label or Path(clean_path).name or clean_path)[:160]
+        now = utc_now_iso()
+        with self.transaction() as con:
+            existing = con.execute(
+                "SELECT grant_id, created_at FROM authorized_locations WHERE lower(path) = lower(?)",
+                (clean_path,),
+            ).fetchone()
+            if existing:
+                grant_id = str(existing["grant_id"])
+                con.execute(
+                    "UPDATE authorized_locations SET path = ?, kind = ?, source = ?, label = ?, last_used_at = ? "
+                    "WHERE grant_id = ?",
+                    (clean_path, clean_kind, source, clean_label, now, grant_id),
+                )
+            else:
+                grant_id = f"grant_{uuid.uuid4().hex[:12]}"
+                con.execute(
+                    """
+                    INSERT INTO authorized_locations (
+                        grant_id, path, kind, source, label, created_at, last_used_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (grant_id, clean_path, clean_kind, source, clean_label, now, now),
+                )
+            row = con.execute(
+                "SELECT grant_id, path, kind, source, label, created_at, last_used_at "
+                "FROM authorized_locations WHERE grant_id = ?",
+                (grant_id,),
+            ).fetchone()
+            return dict(row)  # type: ignore[arg-type]
+
+    def touch_authorized_location(self, grant_id: str) -> None:
+        if not grant_id:
+            return
+        with self.transaction() as con:
+            con.execute(
+                "UPDATE authorized_locations SET last_used_at = ? WHERE grant_id = ?",
+                (utc_now_iso(), grant_id),
+            )
+
+    def revoke_authorized_location(self, grant_id: str) -> bool:
+        with self.transaction() as con:
+            cur = con.execute("DELETE FROM authorized_locations WHERE grant_id = ?", (grant_id,))
+            return cur.rowcount > 0

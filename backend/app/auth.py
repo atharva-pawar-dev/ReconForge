@@ -337,7 +337,7 @@ def is_authorized_for_role(method: str, path: str, role: RoleType) -> bool:
         return True
 
     m = method.upper()
-    if m == "POST" and path == "/api/auth/ws-ticket":
+    if m == "POST" and path in ("/api/auth/ws-ticket", "/api/system/refresh-cache"):
         return True
     if m != "GET":
         return False

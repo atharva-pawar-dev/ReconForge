@@ -460,10 +460,12 @@ def test_sqlite_v1_to_v2_migration_auto_backup_and_failure_rollback(tmp_path: Pa
     assert db.get_profile("prof_tmp") is None
     assert db.get_schema_version() == 1
 
-    # 2. Full v1 -> v2 upgrade creates .pre_v1_to_v2.bak and preserves all data
+    # 2. Full v1 -> latest schema upgrade creates pre-migration backup and preserves all data
+    from backend.app.db import LATEST_SCHEMA_VERSION
+
     db.initialize()
-    assert db.get_schema_version() == 2
-    bak_file = tmp_path / "legacy_v1.sqlite3.pre_v1_to_v2.bak"
+    assert db.get_schema_version() == LATEST_SCHEMA_VERSION
+    bak_file = tmp_path / f"legacy_v1.sqlite3.pre_v1_to_v{LATEST_SCHEMA_VERSION}.bak"
     assert bak_file.is_file()
     bak_con = sqlite3.connect(str(bak_file))
     try:

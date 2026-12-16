@@ -50,6 +50,7 @@ class RuleSettingsModel(BaseModel):
     threads: int = Field(default=0, ge=0, le=64)
     parallel_jobs: int = Field(default=2, ge=1, le=16)
     pair_prefixes: List[str] = Field(default_factory=list)
+    environment_aliases: List[str] = Field(default_factory=list)
     pii_mask_enabled: bool = False
     pii_mask_columns: List[str] = Field(default_factory=list)
     header_override_src: Optional[bool] = None
@@ -74,6 +75,7 @@ class InspectRequest(BaseModel):
     target_path: Optional[str] = None
     manifest_path: Optional[str] = None
     pair_prefixes: List[str] = Field(default_factory=list)
+    environment_aliases: List[str] = Field(default_factory=list)
     header_override_src: Optional[bool] = None
     header_override_tgt: Optional[bool] = None
     delimiter_override_src: Optional[str] = None
@@ -106,7 +108,18 @@ class CreateRunRequest(BaseModel):
     manifest_path: Optional[str] = None
     pair_overrides: Optional[List[PairSelectionModel]] = None
     profile_id: Optional[str] = None
+    rerun_of_run_id: Optional[str] = Field(default=None, max_length=64)
+    idempotency_key: Optional[str] = Field(default=None, max_length=96)
     rules: RuleSettingsModel = Field(default_factory=RuleSettingsModel)
+
+
+class RerunExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = None
+    pair_overrides: Optional[List[PairSelectionModel]] = None
+    rules: Optional[RuleSettingsModel] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=96)
 
 
 class ProfileCreateRequest(BaseModel):
@@ -139,3 +152,12 @@ class DemoGenerateRequest(BaseModel):
 
     seed: int = Field(default=42, ge=1, le=2_147_483_647)
     rows_per_feed: int = Field(default=120, ge=40, le=50_000)
+
+
+class NativePickRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["file", "directory"] = "file"
+    filter_preset: Literal["data", "manifest", "any"] = "data"
+    initial_path: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=120)

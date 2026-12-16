@@ -102,7 +102,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     db = MetadataDatabase(cfg.sqlite_path)
     auth_mgr.bind_db(db)
     hub = RunEventHub(db)
-    fs = FilesystemService(cfg)
+    fs = FilesystemService(cfg, db=db)
     artifacts = ArtifactService(cfg, db)
     inspect_svc = InspectService(cfg, fs)
     profiles_svc = ProfileService(cfg, db)
@@ -143,7 +143,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
         allow_origins=list(cfg.allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept", "Authorization", "X-ReconForge-Token"],
+        allow_headers=["Content-Type", "Accept", "Authorization", "X-ReconForge-Token", "X-Idempotency-Key"],
     )
 
     allowed_hosts_lower = {h.lower() for h in cfg.allowed_hosts}
@@ -166,7 +166,12 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
                 cfg.trust_proxy_headers and request.headers.get("x-forwarded-proto", "").lower() == "https"
             ):
                 resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-            resp.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else resp.headers.get("Cache-Control", "")
+            if request.url.path.startswith("/api/"):
+                resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+                resp.headers["Pragma"] = "no-cache"
+                resp.headers["Expires"] = "0"
+            else:
+                resp.headers["Cache-Control"] = resp.headers.get("Cache-Control", "")
             return resp
 
         host = (request.headers.get("host") or "").strip().lower()
