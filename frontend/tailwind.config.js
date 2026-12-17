@@ -5,23 +5,35 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: [
+        display: [
+          '"Plus Jakarta Sans"',
+          '"Segoe UI Variable Display"',
+          '"Inter"',
           "-apple-system",
           "BlinkMacSystemFont",
           '"Segoe UI"',
-          "Roboto",
-          "Helvetica",
-          "Arial",
+          "sans-serif",
+        ],
+        sans: [
+          '"Inter"',
+          '"Plus Jakarta Sans"',
+          '"Segoe UI Variable Text"',
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
           "sans-serif",
         ],
         mono: [
-          "ui-monospace",
+          '"JetBrains Mono"',
           '"Cascadia Mono"',
+          "ui-monospace",
           "SFMono-Regular",
           "Consolas",
-          '"Liberation Mono"',
           "monospace",
         ],
+      },
+      borderRadius: {
+        bento: "20px",
       },
     },
   },

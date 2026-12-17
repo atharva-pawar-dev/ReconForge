@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUp, FileText, Folder, HardDrive, X } from "lucide-react";
+import { ArrowUp, FileText, Folder, FolderOpen, HardDrive, X } from "lucide-react";
 import { apiClient } from "../api/client";
 import type { FsBrowseResponse } from "../api/types";
 import { formatBytes } from "../utils/validation";
@@ -9,6 +9,8 @@ interface FileBrowserModalProps {
   selectKind: "file" | "directory";
   title: string;
   initialPath?: string;
+  nativePickerAvailable?: boolean;
+  filterPreset?: "data" | "manifest" | "any";
   onSelect: (selectedPath: string) => void;
   onClose: () => void;
 }
@@ -18,11 +20,14 @@ export const FileBrowserModal: React.FC<FileBrowserModalProps> = ({
   selectKind,
   title,
   initialPath,
+  nativePickerAvailable = false,
+  filterPreset = "data",
   onSelect,
   onClose,
 }) => {
   const [data, setData] = useState<FsBrowseResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [pickingNative, setPickingNative] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadPath = async (targetPath?: string) => {
@@ -44,6 +49,27 @@ export const FileBrowserModal: React.FC<FileBrowserModalProps> = ({
     }
   }, [open, initialPath]);
 
+  const handleNativePick = async () => {
+    setPickingNative(true);
+    setError(null);
+    try {
+      const res = await apiClient.pickNativePath({
+        kind: selectKind,
+        filter_preset: selectKind === "directory" ? "any" : filterPreset,
+        initial_path: initialPath || data?.current_path || undefined,
+        title,
+      });
+      if (!res.cancelled && res.path) {
+        onSelect(res.path);
+        onClose();
+      }
+    } catch (err: any) {
+      setError(err?.message ?? "Unable to open native Windows Explorer dialog.");
+    } finally {
+      setPickingNative(false);
+    }
+  };
+
   if (!open) return null;
 
   return (
@@ -54,38 +80,78 @@ export const FileBrowserModal: React.FC<FileBrowserModalProps> = ({
       aria-label={title}
     >
       <div className="w-full max-w-2xl rounded-lg border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Restricted to allowlisted ReconForge workspace &amp; data roots
+              Navigate workspace roots and user-authorised local locations across Windows drives
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close browser"
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {nativePickerAvailable && (
+              <button
+                type="button"
+                data-testid="modal-open-native-picker-btn"
+                disabled={pickingNative}
+                onClick={() => void handleNativePick()}
+                className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {pickingNative ? "Opening Explorer..." : "Open Native Windows Explorer"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close browser"
+              className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <div className="space-y-3 p-4">
           {data?.allowed_roots && data.allowed_roots.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-slate-500">Allowed Roots:</span>
+              <span className="text-xs font-medium text-slate-500">Authorised Roots:</span>
               {data.allowed_roots.map((r) => (
                 <button
                   key={r.path}
                   type="button"
                   onClick={() => void loadPath(r.path)}
                   className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-mono text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  title={r.path}
                 >
-                  <HardDrive className="h-3 w-3" />
+                  <HardDrive className="h-3 w-3 text-sky-600" />
                   {r.label}
                 </button>
               ))}
+            </div>
+          )}
+
+          {selectKind === "file" && data?.authorized_files && data.authorized_files.length > 0 && (
+            <div className="rounded border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                Explicitly Authorised Individual Files
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {data.authorized_files.map((af) => (
+                  <button
+                    key={af.path}
+                    type="button"
+                    onClick={() => {
+                      onSelect(af.path);
+                      onClose();
+                    }}
+                    title={af.path}
+                    className="inline-flex items-center gap-1.5 rounded border border-sky-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-800 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-sky-950"
+                  >
+                    <FileText className="h-3 w-3 text-sky-600" />
+                    {af.name}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

@@ -1,0 +1,36 @@
+{
+  "version": "2.1-elevenlabs",
+  "targetWpmRange": [115, 125],
+  "audioSpec": {
+    "format": "wav",
+    "sampleRateHz": 48000,
+    "bitDepth": 24,
+    "channels": "mono"
+  },
+  "videoSpec": {
+    "fps": 30,
+    "minResolution": "1280x720",
+    "preferredResolution": "1920x1080",
+    "playbackSpeed": "1x-natural"
+  },
+  "chapters": [
+    { "index": 1, "id": "introduction", "filename": "01-introduction.wav", "title": "Introduction & Why Reconciliation Matters" },
+    { "index": 2, "id": "overview", "filename": "02-overview.wav", "title": "Overview Dashboard, Activity & Appearance" },
+    { "index": 3, "id": "getting-started", "filename": "03-getting-started.wav", "title": "Getting Started & Source vs Target" },
+    { "index": 4, "id": "validation-modes", "filename": "04-validation-modes.wav", "title": "All Four Validation Modes & 5-Step Flow" },
+    { "index": 5, "id": "select-inputs", "filename": "05-input-selection.wav", "title": "Selecting Inputs & Inspecting Schemas" },
+    { "index": 6, "id": "bulk-pairing", "filename": "06-file-pairing.wav", "title": "Automatic & Manual File Pairing and Normalization" },
+    { "index": 7, "id": "primary-keys", "filename": "07-primary-keys.wav", "title": "Primary Keys, Duplicate Detection & Composite Keys" },
+    { "index": 8, "id": "validation-rules", "filename": "08-validation-rules.wav", "title": "Validation Rules, Precision & Tolerances" },
+    { "index": 9, "id": "review-and-execute", "filename": "09-review-and-execute.wav", "title": "Step 5 Review, Fresh Isolation & Launch" },
+    { "index": 10, "id": "run-workspace", "filename": "10-run-workspace.wav", "title": "Dedicated Run Workspace, Summary & Input Ledger" },
+    { "index": 11, "id": "excel-preview", "filename": "11-excel-preview.wav", "title": "Pair-Specific Excel Preview & Layout Views" },
+    { "index": 12, "id": "drift-diagnostics", "filename": "12-drift-diagnostics.wav", "title": "Investigating Root Causes with Drift Diagnostics" },
+    { "index": 13, "id": "control-totals", "filename": "13-control-totals.wav", "title": "Aggregate Control Totals & Balance Verification" },
+    { "index": 14, "id": "schema-and-exports", "filename": "14-schema-and-exports.wav", "title": "Schema Governance & Export Deliverables" },
+    { "index": 15, "id": "redo-validation", "filename": "15-redo-validation.wav", "title": "Re-Running Safely with Redo Validation & Lineage" },
+    { "index": 16, "id": "refresh-cache", "filename": "16-refresh-cache.wav", "title": "Refresh Cache & Storage Separation" },
+    { "index": 17, "id": "history-and-reports", "filename": "17-history-and-reports.wav", "title": "Saved Profiles, History & Trends & Reports Hub" },
+    { "index": 18, "id": "best-practices-and-conclusion", "filename": "18-best-practices-and-conclusion.wav", "title": "Best Practices, Security & Conclusion" }
+  ]
+}

@@ -1,9 +1,25 @@
 """Strict Pydantic v2 request/response models for ReconForge API."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from backend.recon_engine.config import parse_memory_limit_bytes
+
+_MAX_CONFIGURED_WORKER_BYTES = 64 * (1024**3)
+
+
+def validate_safe_feed_name(value: str) -> str:
+    cleaned = str(value or "").strip()
+    if not cleaned or len(cleaned) > 120:
+        raise ValueError("feed_name must be 1..120 characters.")
+    if cleaned in (".", "..") or ".." in cleaned or any(sep in cleaned for sep in ("/", "\\", ":", "\x00")):
+        raise ValueError("feed_name contains forbidden path characters.")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("feed_name contains control characters.")
+    return cleaned
 
 
 class RuleSettingsModel(BaseModel):
@@ -34,12 +50,21 @@ class RuleSettingsModel(BaseModel):
     threads: int = Field(default=0, ge=0, le=64)
     parallel_jobs: int = Field(default=2, ge=1, le=16)
     pair_prefixes: List[str] = Field(default_factory=list)
+    environment_aliases: List[str] = Field(default_factory=list)
     pii_mask_enabled: bool = False
     pii_mask_columns: List[str] = Field(default_factory=list)
     header_override_src: Optional[bool] = None
     header_override_tgt: Optional[bool] = None
     delimiter_override_src: Optional[str] = None
     delimiter_override_tgt: Optional[str] = None
+
+    @field_validator("memory_limit")
+    @classmethod
+    def _validate_memory_limit(cls, value: str) -> str:
+        bytes_val = parse_memory_limit_bytes(value)
+        if bytes_val > _MAX_CONFIGURED_WORKER_BYTES:
+            raise ValueError(f"memory_limit={value!r} exceeds maximum supported cap (64GB).")
+        return str(value).strip()
 
 
 class InspectRequest(BaseModel):
@@ -50,6 +75,7 @@ class InspectRequest(BaseModel):
     target_path: Optional[str] = None
     manifest_path: Optional[str] = None
     pair_prefixes: List[str] = Field(default_factory=list)
+    environment_aliases: List[str] = Field(default_factory=list)
     header_override_src: Optional[bool] = None
     header_override_tgt: Optional[bool] = None
     delimiter_override_src: Optional[str] = None
@@ -66,6 +92,11 @@ class PairSelectionModel(BaseModel):
     included: bool = True
     key_override: List[str] = Field(default_factory=list)
 
+    @field_validator("feed_name")
+    @classmethod
+    def _validate_feed_name(cls, value: str) -> str:
+        return validate_safe_feed_name(value)
+
 
 class CreateRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -77,7 +108,18 @@ class CreateRunRequest(BaseModel):
     manifest_path: Optional[str] = None
     pair_overrides: Optional[List[PairSelectionModel]] = None
     profile_id: Optional[str] = None
+    rerun_of_run_id: Optional[str] = Field(default=None, max_length=64)
+    idempotency_key: Optional[str] = Field(default=None, max_length=96)
     rules: RuleSettingsModel = Field(default_factory=RuleSettingsModel)
+
+
+class RerunExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = None
+    pair_overrides: Optional[List[PairSelectionModel]] = None
+    rules: Optional[RuleSettingsModel] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=96)
 
 
 class ProfileCreateRequest(BaseModel):
@@ -110,3 +152,12 @@ class DemoGenerateRequest(BaseModel):
 
     seed: int = Field(default=42, ge=1, le=2_147_483_647)
     rows_per_feed: int = Field(default=120, ge=40, le=50_000)
+
+
+class NativePickRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["file", "directory"] = "file"
+    filter_preset: Literal["data", "manifest", "any"] = "data"
+    initial_path: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=120)

@@ -21,8 +21,10 @@ cleanup() {
   if [[ ${rc} -ne 0 ]]; then
     echo "=== Docker Compose logs on failure ==="
     docker compose logs --no-color reconforge || true
+    docker compose -f docker-compose.prod.yml logs --no-color reconforge || true
   fi
   docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+  docker compose -f docker-compose.prod.yml down -v --remove-orphans >/dev/null 2>&1 || true
   docker rm -f reconforge-failclosed >/dev/null 2>&1 || true
   docker image rm -f reconforge-ci:test >/dev/null 2>&1 || true
   exit "${rc}"
@@ -394,4 +396,55 @@ if ! grep -Eq "Shutting down|Application shutdown complete" <<< "${LOGS}"; then
   exit 1
 fi
 
-echo "PASS: All 7 Docker & Docker Compose runtime gates passed cleanly."
+echo "PASS: All 7 dev Compose runtime gates passed cleanly."
+
+echo "=== [8/8] Verifying hardened production Compose (read_only, cap_drop: ALL, encrypted backup/restore) ==="
+docker compose down -v --remove-orphans
+PROD_OP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+echo "::add-mask::${PROD_OP_TOKEN}"
+BK_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+echo "::add-mask::${BK_PASS}"
+export RECONFORGE_AUTH_TOKEN="${PROD_OP_TOKEN}"
+
+docker compose -f docker-compose.prod.yml up -d --wait
+CID_PROD="$(docker compose -f docker-compose.prod.yml ps -q reconforge)"
+for _ in $(seq 1 60); do
+  P_ST="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${CID_PROD}")"
+  [[ "${P_ST}" == "healthy" ]] && break
+  [[ "${P_ST}" == "unhealthy" ]] && exit 1
+  sleep 2
+done
+[[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "${CID_PROD}")" == "true" ]]
+docker inspect -f '{{json .HostConfig.CapDrop}}' "${CID_PROD}" | grep -q "ALL"
+
+python3 - <<'PY'
+import json, os, time, urllib.request
+BASE = "http://127.0.0.1:8000"
+HDRS = {"Authorization": f"Bearer {os.environ['RECONFORGE_AUTH_TOKEN']}", "Content-Type": "application/json"}
+with urllib.request.urlopen(urllib.request.Request(f"{BASE}/api/ready", headers=HDRS), timeout=10) as r:
+    rd = json.loads(r.read())
+    assert rd["ready"] is True and rd["storage"]["data_root_free_mb"] >= 0, rd
+with urllib.request.urlopen(urllib.request.Request(f"{BASE}/api/demo/generate", data=b"{}", headers=HDRS, method="POST"), timeout=20) as r:
+    demo = json.loads(r.read())
+with urllib.request.urlopen(urllib.request.Request(f"{BASE}/api/runs", data=json.dumps({
+    "name": "Prod Hardened Run",
+    "mode": "manifest",
+    "manifest_path": demo["manifest_yaml"],
+}).encode("utf-8"), headers=HDRS, method="POST"), timeout=15) as r:
+    rid = json.loads(r.read())["run_id"]
+for _ in range(90):
+    with urllib.request.urlopen(urllib.request.Request(f"{BASE}/api/runs/{rid}", headers=HDRS), timeout=10) as r:
+        rec = json.loads(r.read())
+        if rec["status"] in ("SUCCEEDED", "FAILED"):
+            break
+    time.sleep(0.5)
+assert rec["status"] == "SUCCEEDED", rec
+PY
+
+docker compose -f docker-compose.prod.yml exec -T -e RECONFORGE_BACKUP_PASSPHRASE="${BK_PASS}" reconforge \
+  python cli.py --backup /tmp/ci_prod_bk.tar.gz.enc --encrypt --data-root /app/data --runs-root /app/runs
+docker compose -f docker-compose.prod.yml exec -T -e RECONFORGE_BACKUP_PASSPHRASE="${BK_PASS}" reconforge \
+  python cli.py --restore /tmp/ci_prod_bk.tar.gz.enc --data-root /tmp/rest_data --runs-root /tmp/rest_runs
+docker compose -f docker-compose.prod.yml stop --timeout 20
+[[ "$(docker inspect -f '{{.State.ExitCode}}' "${CID_PROD}")" == "0" ]]
+echo "PASS: Hardened production Compose profile & encrypted backup/restore verified."

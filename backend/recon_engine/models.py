@@ -180,6 +180,12 @@ class FolderPairProposal:
     included: bool = True
     alternatives: List[Dict[str, Any]] = field(default_factory=list)
     key_override: List[str] = field(default_factory=list)
+    normalized_source_key: str = ""
+    normalized_target_key: str = ""
+    source_rel_path: str = ""
+    target_rel_path: str = ""
+    removed_prefixes: List[str] = field(default_factory=list)
+    removed_env_aliases: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

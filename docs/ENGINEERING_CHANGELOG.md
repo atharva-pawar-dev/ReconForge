@@ -1,5 +1,12 @@
 # Engineering Changelog
 
+## 2026-12-13 — Production Hardening Program (`release/production-hardening-001`, Phases 1–9)
+
+- **Threat Model & Readiness Register**: Added [SECURITY_THREAT_MODEL.md](SECURITY_THREAT_MODEL.md) (OWASP ASVS 5.0.0 L2, Top 10:2025, API Top 10) and restructured [PRODUCTION_READINESS_LEDGER.md](PRODUCTION_READINESS_LEDGER.md) (`RF-GATE-01`..`18`).
+- **Application Security & Persistence**: Added SQLite schema v2 (`revoked_sessions`, `audit_events`) with automatic `.pre_v1_to_v2.bak` snapshot before migration, proxy-aware `X-Forwarded-For` loopback/rate-limit enforcement (`resolve_effective_client_ip`), `Sec-Fetch-Site: cross-site` CSRF rejection, CSP/`nosniff`/`Permissions-Policy`/`HSTS` headers, `413` body size cap (`RECONFORGE_MAX_REQUEST_BYTES`), `X-Request-ID` correlation, redacted `500` responses, JSON log option (`RECONFORGE_LOG_FORMAT=json`), operator `/api/audit/events`, storage free-disk checks in `/api/ready`, strict `feed_name`/`memory_limit` validation, and full shard/folder symlink validation (`validate_input_spec`).
+- **Ingestion DoS & Encrypted Backups**: Added file size caps, XLSX central-directory ZIP-bomb/zip-slip guards, Parquet/gzip magic header checks, bounded compressed decompression streams (`_BoundedBinaryReader`), column-count caps, `128MB` minimum DuckDB worker memory floor, and OpenSSL AES-256 + Encrypt-then-MAC HMAC-SHA256 backup encryption (`cli.py --backup --encrypt`).
+- **Hardened Prod Compose, Capacity, Supply Chain & E2E**: Added `docker-compose.prod.yml` (`read_only: true`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs`, resource limits, `HOME: /tmp`), constrained-memory/wide-schema/concurrency failure tests, `.github/dependabot.yml`, deterministic CycloneDX 1.5 SBOM (`scripts/generate_sbom.py`, `363` components), SHA-pinned GitHub Actions CI with Trivy, Bandit, `pip-audit`, and Gitleaks, expanded authenticated Playwright E2E (`auth_journey.spec.ts`), and the complete Phase 9 operational documentation pack.
+
 ## 2026-12-13 — GitHub publication & live Docker CI verification
 
 - Fixed Linux `--require-hashes` container install in [`requirements-runtime.in`](../requirements-runtime.in) and [`requirements-runtime-lock.txt`](../requirements-runtime-lock.txt) (replaced `uvicorn[standard]==0.56.0`, which pulled unpinned `uvloop` on Linux, with `uvicorn==0.56.0` alongside locked `websockets==17.4` and `httptools==0.9.0`) and updated [`.github/workflows/private-docker-ci.yml`](../.github/workflows/private-docker-ci.yml) to resolve Python `"3.11"` and Node `"24"` on `ubuntu-latest`.

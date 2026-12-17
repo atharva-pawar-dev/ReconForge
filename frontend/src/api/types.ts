@@ -39,6 +39,7 @@ export interface RuleSettings {
   threads: number;
   parallel_jobs: number;
   pair_prefixes: string[];
+  environment_aliases: string[];
   pii_mask_enabled: boolean;
   pii_mask_columns: string[];
   header_override_src: boolean | null;
@@ -73,6 +74,7 @@ export const DEFAULT_RULES: RuleSettings = {
   threads: 0,
   parallel_jobs: 2,
   pair_prefixes: [],
+  environment_aliases: [],
   pii_mask_enabled: false,
   pii_mask_columns: [],
   header_override_src: null,
@@ -96,6 +98,7 @@ export interface HealthResponse {
   bind_host?: string;
   bind_port?: number;
   is_loopback_only?: boolean;
+  native_picker_available?: boolean;
   auth_required?: boolean;
   authenticated?: boolean;
   role?: "operator" | "viewer";
@@ -167,7 +170,7 @@ export interface FolderPairProposal {
   confidence: number;
   rule: string;
   reason: string;
-  status: "AUTO_PAIRED" | "NEEDS_REVIEW";
+  status: "AUTO_PAIRED" | "NEEDS_REVIEW" | "MANUAL" | "UNPAIRED";
   included: boolean;
   alternatives: { target_name: string; target_path: string; confidence: number }[];
   key_override: string[];
@@ -176,6 +179,23 @@ export interface FolderPairProposal {
   source_row_estimate?: number | null;
   target_row_estimate?: number | null;
   inspect_warning?: string;
+  normalized_source_key?: string;
+  normalized_target_key?: string;
+  source_rel_path?: string;
+  target_rel_path?: string;
+  removed_prefixes?: string[];
+  removed_env_aliases?: string[];
+}
+
+export interface FolderCandidateFile {
+  name: string;
+  path: string;
+  rel_path?: string;
+  size_bytes: number;
+  normalized_key?: string;
+  removed_prefixes?: string[];
+  removed_env_aliases?: string[];
+  unmatched_reason?: string | null;
 }
 
 export interface InspectResponse {
@@ -191,10 +211,22 @@ export interface InspectResponse {
   source_dir?: string;
   target_dir?: string;
   proposals?: FolderPairProposal[];
+  source_files?: FolderCandidateFile[];
+  target_files?: FolderCandidateFile[];
   unpaired_source?: string[];
   unpaired_target?: string[];
+  unsupported_source?: { name: string; path: string; rel_path: string; extension: string; reason: string }[];
+  unsupported_target?: { name: string; path: string; rel_path: string; extension: string; reason: string }[];
+  unmatched_reasons?: Record<string, string>;
+  effective_normalization?: {
+    default_prefixes: string[];
+    custom_prefixes: string[];
+    environment_aliases: string[];
+  };
   auto_paired_count?: number;
   needs_review_count?: number;
+  ambiguous_count?: number;
+  diagnostic_summary?: string;
   manifest_path?: string;
   job_count?: number;
   jobs?: {
@@ -303,6 +335,113 @@ export interface RunArtifact {
   download_url: string;
 }
 
+export interface RunInputManifestFile {
+  role: string;
+  pair_index?: number;
+  feed_name?: string;
+  name: string;
+  file_format?: string;
+  size_bytes: number;
+  mtime_ns: number;
+  sha256: string;
+  currently_available?: boolean;
+}
+
+export interface RunInputManifestPair {
+  pair_index: number;
+  feed_name: string;
+  source_names: string[];
+  target_names: string[];
+  source_formats?: string[];
+  target_formats?: string[];
+  source_size_bytes?: number;
+  target_size_bytes?: number;
+  source_sha256: string[];
+  target_sha256: string[];
+}
+
+export interface RunInputManifest {
+  mode?: RunMode;
+  source_label?: string | null;
+  target_label?: string | null;
+  manifest_name?: string | null;
+  manifest_sha256: string | null;
+  manifest_size_bytes: number | null;
+  files: RunInputManifestFile[];
+  pair_inputs?: RunInputManifestPair[];
+  verified_unchanged?: boolean;
+  mid_run_modifications?: string[];
+}
+
+export interface RunChildRerunSummary {
+  run_id: string;
+  name: string;
+  status: RunLifecycleStatus;
+  outcome: string | null;
+  created_at: string;
+  overall_match_rate_pct: number;
+}
+
+export interface RerunPreflightResponse {
+  original_run: {
+    run_id: string;
+    name: string;
+    mode: RunMode;
+    status: RunLifecycleStatus;
+    outcome: string | null;
+    created_at: string;
+    total_pairs: number;
+    source_desc: string;
+    target_desc: string;
+  };
+  config_snapshot: {
+    mode: RunMode;
+    source_path: string | null;
+    target_path: string | null;
+    manifest_path: string | null;
+    pair_overrides: {
+      feed_name: string;
+      source_path: string;
+      target_path: string;
+      included: boolean;
+      key_override: string[];
+    }[] | null;
+    rules: RuleSettings;
+  };
+  can_start_directly: boolean;
+  requires_review: boolean;
+  inputs_changed: boolean;
+  pairing_changed: boolean;
+  blockers: string[];
+  changes: {
+    missing_inputs: string[];
+    modified_inputs: string[];
+    added_files: string[];
+    removed_files: string[];
+  };
+  discovered_proposals: FolderPairProposal[];
+}
+
+export interface CacheRefreshResponse {
+  status: "ok";
+  refreshed_at: string;
+  backend_derived_caches: string[];
+  stale_temp_dirs_cleaned: number;
+  active_runs_preserved: number;
+  cleanup_skipped_reason: string | null;
+  persistent_stores_untouched: string[];
+  message: string;
+}
+
+export interface CacheRefreshStatus {
+  refreshedAt: string;
+  message: string;
+  staleTempDirsCleaned: number;
+  activeRunsPreserved: number;
+  backendDerivedCaches: string[];
+  error?: string | null;
+}
+
 export interface RunRecord {
   run_id: string;
   name: string;
@@ -311,6 +450,9 @@ export interface RunRecord {
   outcome: string | null;
   exit_code: number | null;
   profile_id: string | null;
+  rerun_of_run_id?: string | null;
+  child_reruns?: RunChildRerunSummary[];
+  input_manifest?: RunInputManifest | null;
   config_fingerprint: string;
   engine_version: string;
   created_at: string;
@@ -381,8 +523,25 @@ export interface FsBrowseEntry {
 export interface FsBrowseResponse {
   current_path: string;
   parent_path: string | null;
-  allowed_roots: { label: string; path: string }[];
+  allowed_roots: { label: string; path: string; source?: string }[];
+  authorized_files?: (FsBrowseEntry & { grant_id?: string })[];
   entries: FsBrowseEntry[];
+}
+
+export interface AuthorizedLocation {
+  grant_id: string;
+  path: string;
+  kind: "file" | "directory";
+  source: string;
+  label: string;
+  created_at: string;
+  last_used_at: string;
+  exists: boolean;
+}
+
+export interface FsGrantsResponse {
+  grants: AuthorizedLocation[];
+  configured_roots: { label: string; path: string; exists: boolean }[];
 }
 
 export interface DemoGenerateResponse {
@@ -456,4 +615,51 @@ export interface WsRunEvent {
     overall_match_rate_pct?: number;
     total_discrepancies?: number;
   };
+}
+
+export interface ExcelSheetMeta {
+  name: string;
+  rows: number;
+  cols: number;
+}
+
+export interface ExcelCellData {
+  v: string;
+  bg: string | null;
+  fg: string | null;
+  bold: boolean;
+  italic: boolean;
+  align: "left" | "center" | "right" | null;
+  num_fmt: string | null;
+}
+
+export interface ExcelRowData {
+  row_num: number;
+  cells: ExcelCellData[];
+}
+
+export interface PairExcelPreviewResponse {
+  run_id: string;
+  pair_index: number;
+  feed_name: string | null;
+  source_file_name: string | null;
+  target_file_name: string | null;
+  artifact_id: string;
+  file_name: string;
+  download_url: string;
+  read_only_streamed: boolean;
+  sheets: ExcelSheetMeta[];
+  active_sheet: string;
+  total_rows: number;
+  total_cols: number;
+  filtered_body_rows: number;
+  offset: number;
+  limit: number;
+  next_offset: number | null;
+  freeze_rows: number;
+  freeze_cols: number;
+  col_letters: string[];
+  col_widths: number[];
+  header_rows: ExcelRowData[];
+  rows: ExcelRowData[];
 }

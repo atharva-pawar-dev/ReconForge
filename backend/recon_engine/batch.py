@@ -5,6 +5,7 @@ import concurrent.futures
 import csv
 import datetime as dt
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -176,137 +177,549 @@ def get_next_version_dir(base_dir: str, folder_base: str) -> Tuple[str, str]:
 
 
 # ==========================================================================
-# DETERMINISTIC 5-PASS FOLDER PAIRING
+# DETERMINISTIC MULTI-LEVEL NORMALIZATION & FOLDER PAIRING ENGINE
 # ==========================================================================
+import math
+import unicodedata
+from dataclasses import dataclass as _dataclass, field as _field
+
 _TRAILING_TS_RES = (
-    re.compile(r"[._-]\d{12,17}$"),
-    re.compile(r"[._-]\d{8}[._-]\d{6}$"),
-    re.compile(r"[._-]\d{4}-\d{2}-\d{2}([tT_-]\d{6})?$"),
-    re.compile(r"[._-]\d{8}$"),
+    # ISO datetime with optional millis / Z / offset: 2026-11-24T08-30-29Z or 2026-11-24_08:30:29
+    re.compile(r"(?:^|[._\s-])\d{4}-\d{2}-\d{2}(?:[tT_.\s-]\d{2}(?:[:-]?\d{2}){1,2}[zZ]?)?(?=$|[._\s-])"),
+    # Compact date + time: 20261124_083029 or 20261124T083029Z
+    re.compile(r"(?:^|[._\s-])\d{8}[tT_.\s-]\d{6}[zZ]?(?=$|[._\s-])"),
+    # 12-17 digit compact timestamps / epochs (e.g. 20261009120000)
+    re.compile(r"(?:^|[._\s-])\d{12,17}(?=$|[._\s-])"),
+    # 8-digit calendar date boundaries (YYYYMMDD where MM 01-12 and DD 01-31)
+    re.compile(r"(?:^|[._\s-])(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=$|[._\s-])"),
+)
+_EXTRACT_ID_RE = re.compile(
+    r"(?:^|[._\s-])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?=$|[._\s-])",
+    re.IGNORECASE,
+)
+
+_DIR_ENV_HINTS: Set[str] = {
+    "aws", "gcp", "azure", "oci", "s3", "gcs",
+    "src", "tgt", "source", "target", "prod", "uat",
+    "dev", "qa", "staging", "legacy", "cloud",
+}
+
+_DEFAULT_SYSTEM_SUFFIXES: Tuple[str, ...] = (
+    "src", "tgt", "source", "target", "extract", "out", "export", "dump",
 )
 
 
-def extract_file_stems(filename: str, extra_prefixes: Sequence[str] = ()) -> Tuple[str, str, str, str]:
-    """Return (exact_lower, base_stem, ts_stripped_stem, affix_and_ts_stripped_stem)."""
-    exact = filename.lower()
-    no_comp, _ = strip_compression_ext(filename)
-    ext = os.path.splitext(no_comp)[1].lower()
-    base_stem = (no_comp[: -len(ext)] if (ext in SUPPORTED_DATA_EXTS or ext) else no_comp).lower()
+def _norm_unicode_lower(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "").strip().casefold()
 
-    ts_stem = base_stem
-    for rx in _TRAILING_TS_RES:
-        ts_stem = rx.sub("", ts_stem)
 
-    prefixes = [p.strip().lower() for p in extra_prefixes if p.strip()] + list(DEFAULT_KNOWN_PREFIXES)
-    normalized_prefixes = [p if p.endswith("_") else f"{p}_" for p in prefixes]
-    affix_stem = ts_stem
-    for pfx in normalized_prefixes:
-        if affix_stem.startswith(pfx) and len(affix_stem) > len(pfx):
-            affix_stem = affix_stem[len(pfx):]
+def _collapse_separators(text: str) -> str:
+    return re.sub(r"[\s.\-_]+", "_", _norm_unicode_lower(text)).strip("_")
+
+
+def _strip_extract_timestamps_and_ids(stem: str) -> Tuple[str, List[str]]:
+    """Strip extraction UUIDs and extract timestamps at valid boundaries while keeping core names intact."""
+    cleaned = stem
+    removed: List[str] = []
+    for _ in range(8):
+        prev = cleaned
+        m_id = _EXTRACT_ID_RE.search(cleaned)
+        if m_id:
+            candidate = (_EXTRACT_ID_RE.sub("_", cleaned, count=1)).strip("_.- ")
+            if candidate:
+                removed.append(m_id.group(0).strip("_.- "))
+                cleaned = re.sub(r"__+", "_", candidate)
+        for rx in _TRAILING_TS_RES:
+            m_ts = rx.search(cleaned)
+            if m_ts:
+                candidate = rx.sub("_", cleaned, count=1).strip("_.- ")
+                if candidate:
+                    removed.append(m_ts.group(0).strip("_.- "))
+                    cleaned = re.sub(r"__+", "_", candidate)
+        if cleaned == prev:
             break
-    for sfx in ("_src", "_tgt", "_source", "_target", "_extract", "_out"):
-        if affix_stem.endswith(sfx) and len(affix_stem) > len(sfx):
-            affix_stem = affix_stem[: -len(sfx)]
+    return cleaned, removed
+
+
+@_dataclass
+class NormalizedFilenameInfo:
+    exact_lower: str
+    base_stem: str
+    ts_stripped_stem: str
+    canonical_key: str
+    tokens: Tuple[str, ...] = ()
+    removed_prefixes: List[str] = _field(default_factory=list)
+    removed_env_aliases: List[str] = _field(default_factory=list)
+    removed_timestamps_ids: List[str] = _field(default_factory=list)
+
+
+def normalize_dataset_filename(
+    filename: str,
+    extra_prefixes: Sequence[str] = (),
+    environment_aliases: Sequence[str] = (),
+) -> NormalizedFilenameInfo:
+    """
+    Normalize a dataset filename with Unicode NFKC, separator unification, boundary-safe
+    prefix/suffix stripping, extraction UUID/timestamp stripping, and boundary environment aliases.
+    """
+    nfkc_name = unicodedata.normalize("NFKC", filename or "").strip()
+    exact_lower = nfkc_name.casefold()
+
+    no_comp, _ = strip_compression_ext(nfkc_name)
+    ext = os.path.splitext(no_comp)[1].casefold()
+    raw_stem = (no_comp[: -len(ext)] if ext else no_comp).strip()
+    raw_lower = _norm_unicode_lower(raw_stem)
+    base_stem = _collapse_separators(raw_lower)
+
+    ts_raw, removed_ts_ids = _strip_extract_timestamps_and_ids(raw_lower)
+    ts_stem = _collapse_separators(ts_raw) or base_stem
+
+    # Normalize prefixes cleanly (both default & user multiword/hyphen/underscore prefixes)
+    raw_prefixes = list(extra_prefixes) + [p.rstrip("_") for p in DEFAULT_KNOWN_PREFIXES]
+    norm_prefixes = sorted(
+        {p_clean for p_clean in (_collapse_separators(p) for p in raw_prefixes) if p_clean},
+        key=lambda x: (-len(x), x),
+    )
+    norm_envs = sorted(
+        {e_clean for e_clean in (_collapse_separators(e) for e in environment_aliases) if e_clean},
+        key=lambda x: (-len(x), x),
+    )
+
+    canonical = ts_stem
+    removed_prefixes: List[str] = []
+    removed_env_aliases: List[str] = []
+
+    for _ in range(10):
+        changed = False
+
+        # 1. Re-strip any newly exposed extract IDs/timestamps at token boundaries
+        next_ts, more_ts = _strip_extract_timestamps_and_ids(canonical)
+        next_ts = _collapse_separators(next_ts)
+        if next_ts and next_ts != canonical:
+            canonical = next_ts
+            for tok in more_ts:
+                if tok not in removed_ts_ids:
+                    removed_ts_ids.append(tok)
+            changed = True
+
+        # 2. Boundary-safe leading prefix stripping (allows stacked wrappers like src_apt_...)
+        for pfx in norm_prefixes:
+            if canonical.startswith(pfx + "_") and len(canonical) > len(pfx) + 1:
+                canonical = canonical[len(pfx) + 1:].strip("_")
+                if pfx not in removed_prefixes:
+                    removed_prefixes.append(pfx)
+                changed = True
+                break
+        if changed:
+            continue
+
+        # 3. Boundary-safe trailing system suffix stripping (_src, _tgt, _extract, etc.)
+        for sfx in _DEFAULT_SYSTEM_SUFFIXES:
+            if canonical.endswith("_" + sfx) and len(canonical) > len(sfx) + 1:
+                canonical = canonical[: -(len(sfx) + 1)].strip("_")
+                changed = True
+                break
+        if changed:
+            continue
+
+        # 4. Boundary-only environment alias stripping (never middle tokens!)
+        for env in norm_envs:
+            if canonical.startswith(env + "_") and len(canonical) > len(env) + 1:
+                canonical = canonical[len(env) + 1:].strip("_")
+                if env not in removed_env_aliases:
+                    removed_env_aliases.append(env)
+                changed = True
+                break
+            if canonical.endswith("_" + env) and len(canonical) > len(env) + 1:
+                canonical = canonical[: -(len(env) + 1)].strip("_")
+                if env not in removed_env_aliases:
+                    removed_env_aliases.append(env)
+                changed = True
+                break
+
+        if not changed:
             break
-    return exact, base_stem, ts_stem, affix_stem
+
+    canonical = _collapse_separators(canonical) or ts_stem or base_stem
+    tokens = tuple(t for t in canonical.split("_") if t)
+    return NormalizedFilenameInfo(
+        exact_lower=exact_lower,
+        base_stem=base_stem,
+        ts_stripped_stem=ts_stem,
+        canonical_key=canonical,
+        tokens=tokens,
+        removed_prefixes=removed_prefixes,
+        removed_env_aliases=removed_env_aliases,
+        removed_timestamps_ids=removed_ts_ids,
+    )
+
+
+def extract_file_stems(
+    filename: str,
+    extra_prefixes: Sequence[str] = (),
+    environment_aliases: Sequence[str] = (),
+) -> Tuple[str, str, str, str]:
+    """Return (exact_lower, base_stem, ts_stripped_stem, canonical_key) with Unicode/boundary normalization."""
+    info = normalize_dataset_filename(filename, extra_prefixes, environment_aliases)
+    return info.exact_lower, info.base_stem, info.ts_stripped_stem, info.canonical_key
 
 
 def _tokenize_stem(stem: str) -> Set[str]:
-    return {tok for tok in re.split(r"[^a-z0-9]+", stem.lower()) if len(tok) >= 2 and not tok.isdigit()}
+    return {tok for tok in re.split(r"[^a-z0-9]+", stem.casefold()) if len(tok) >= 2 and not tok.isdigit()}
 
 
-def propose_directory_pairs(
+@_dataclass
+class _ScannedFile:
+    abs_path: str
+    name: str
+    rel_path: str
+    rel_dir_key: str
+    size_bytes: int
+    info: NormalizedFilenameInfo
+
+
+def _scan_directory_tree(
+    root_dir: str,
+    extra_prefixes: Sequence[str],
+    environment_aliases: Sequence[str],
+) -> Tuple[List[_ScannedFile], List[Dict[str, Any]]]:
+    """Safely discover candidate data files recursively (no symlink escapes), plus unsupported files."""
+    root_real = os.path.realpath(root_dir)
+    candidates: List[_ScannedFile] = []
+    unsupported: List[Dict[str, Any]] = []
+
+    for cur_root, dir_names, file_names in os.walk(root_real, followlinks=False):
+        # Deterministically sort and skip symlinked subdirectories
+        dir_names[:] = sorted(
+            d for d in dir_names
+            if not d.startswith(".") and not os.path.islink(os.path.join(cur_root, d))
+        )
+        for fname in sorted(file_names):
+            if fname.startswith("~$") or fname.startswith("."):
+                continue
+            fpath = os.path.join(cur_root, fname)
+            if os.path.islink(fpath):
+                continue
+            real_f = os.path.realpath(fpath)
+            if not (real_f == root_real or real_f.startswith(root_real + os.sep)):
+                continue
+            rel_p = os.path.relpath(real_f, root_real).replace("\\", "/")
+            rel_d = os.path.dirname(rel_p).replace("\\", "/")
+            rel_dir_key = "" if rel_d in ("", ".") else _collapse_separators(rel_d.replace("/", "_"))
+            if is_candidate_data_file(real_f):
+                try:
+                    sz = os.path.getsize(real_f)
+                except OSError:
+                    sz = 0
+                candidates.append(
+                    _ScannedFile(
+                        abs_path=os.path.abspath(real_f),
+                        name=fname,
+                        rel_path=rel_p,
+                        rel_dir_key=rel_dir_key,
+                        size_bytes=sz,
+                        info=normalize_dataset_filename(fname, extra_prefixes, environment_aliases),
+                    )
+                )
+            else:
+                ext = os.path.splitext(fname)[1].casefold() or "(none)"
+                unsupported.append({
+                    "name": fname,
+                    "path": os.path.abspath(real_f),
+                    "rel_path": rel_p,
+                    "extension": ext,
+                    "reason": f"Unsupported file extension ({ext})",
+                })
+    candidates.sort(key=lambda item: item.rel_path.casefold())
+    return candidates, unsupported
+
+
+def _derive_effective_env_aliases(
+    src_dir: str,
+    tgt_dir: str,
+    configured_aliases: Sequence[str],
+) -> List[str]:
+    merged: List[str] = []
+    seen: Set[str] = set()
+    for a in configured_aliases:
+        clean = _collapse_separators(a)
+        if clean and clean not in seen:
+            seen.add(clean)
+            merged.append(clean)
+    for d in (src_dir, tgt_dir):
+        base = _collapse_separators(os.path.basename(os.path.abspath(d)))
+        for tok in base.split("_"):
+            if tok in _DIR_ENV_HINTS and tok not in seen:
+                seen.add(tok)
+                merged.append(tok)
+    return merged
+
+
+def _format_feed_name(canonical_key: str, fallback_name: str) -> str:
+    raw_feed = canonical_key or os.path.splitext(fallback_name)[0]
+    parts = [part.capitalize() if not part.isupper() else part for part in raw_feed.split("_") if part]
+    return "_".join(parts) or raw_feed or fallback_name
+
+
+def _make_auto_proposal(
+    idx_hint: int,
+    sf: _ScannedFile,
+    tf: _ScannedFile,
+    *,
+    conf: float,
+    rule_id: str,
+    reason: str,
+    removed_prefixes: Optional[List[str]] = None,
+) -> FolderPairProposal:
+    p_list = list(dict.fromkeys((removed_prefixes or []) + sf.info.removed_prefixes + tf.info.removed_prefixes))
+    e_list = list(dict.fromkeys(sf.info.removed_env_aliases + tf.info.removed_env_aliases))
+    return FolderPairProposal(
+        pair_id=f"pair_{idx_hint:02d}",
+        feed_name=_format_feed_name(sf.info.canonical_key, sf.name),
+        source_path=sf.abs_path,
+        target_path=tf.abs_path,
+        source_name=sf.name,
+        target_name=tf.name,
+        confidence=conf,
+        rule=rule_id,
+        reason=reason,
+        status="AUTO_PAIRED",
+        included=True,
+        alternatives=[],
+        normalized_source_key=sf.info.canonical_key,
+        normalized_target_key=tf.info.canonical_key,
+        source_rel_path=sf.rel_path,
+        target_rel_path=tf.rel_path,
+        removed_prefixes=p_list,
+        removed_env_aliases=e_list,
+    )
+
+
+def _discover_uniform_folder_wrappers(
+    rem_s: List[_ScannedFile],
+    rem_t: List[_ScannedFile],
+    ambiguous_rel_src: Set[str],
+    ambiguous_rel_tgt: Set[str],
+) -> List[Tuple[_ScannedFile, _ScannedFile, str, str]]:
+    """
+    Level 2 Structural Wrapper Discovery:
+    Identify a folder-wide export wrapper prefix (or suffix) shared uniformly by >=75%
+    (and >=3) files on one side when stripping it produces unique exact 1-to-1 canonical
+    matches against the opposite side with zero internal collisions.
+    """
+    cand_s = [s for s in rem_s if s.rel_path not in ambiguous_rel_src]
+    cand_t = [t for t in rem_t if t.rel_path not in ambiguous_rel_tgt]
+    matches: List[Tuple[_ScannedFile, _ScannedFile, str, str]] = []
+
+    def _try_direction(
+        wrapped_side: List[_ScannedFile],
+        plain_side: List[_ScannedFile],
+        side_label: str,
+    ) -> Optional[Tuple[List[Tuple[_ScannedFile, _ScannedFile]], str]]:
+        if len(wrapped_side) < 3 or len(plain_side) < 3:
+            return None
+
+        plain_by_key: Dict[str, List[_ScannedFile]] = {}
+        for pf in plain_side:
+            if pf.info.canonical_key:
+                plain_by_key.setdefault(pf.info.canonical_key, []).append(pf)
+
+        min_required = max(3, math.ceil(0.75 * len(wrapped_side)))
+        best_result: Optional[Tuple[int, int, List[Tuple[_ScannedFile, _ScannedFile]], str]] = None
+
+        # Check leading token wrappers (4 down to 1 tokens) and trailing token wrappers (3 down to 1 tokens)
+        for position in ("prefix", "suffix"):
+            max_k = 4 if position == "prefix" else 3
+            for k in range(max_k, 0, -1):
+                buckets: Dict[Tuple[str, ...], List[_ScannedFile]] = {}
+                for wf in wrapped_side:
+                    toks = wf.info.tokens
+                    if len(toks) <= k:
+                        continue
+                    w_toks = toks[:k] if position == "prefix" else toks[-k:]
+                    buckets.setdefault(w_toks, []).append(wf)
+
+                for w_toks, grp in buckets.items():
+                    if len(grp) < min_required:
+                        continue
+                    wrapper_str = "_".join(w_toks)
+                    # Guard: wrapper must not appear in the same boundary position on plain side
+                    if any(
+                        (position == "prefix" and pf.info.tokens[:k] == w_toks)
+                        or (position == "suffix" and pf.info.tokens[-k:] == w_toks)
+                        for pf in plain_side
+                        if len(pf.info.tokens) > k
+                    ):
+                        continue
+
+                    stripped_map: Dict[str, List[_ScannedFile]] = {}
+                    for wf in grp:
+                        rem_toks = wf.info.tokens[k:] if position == "prefix" else wf.info.tokens[:-k]
+                        s_key = "_".join(rem_toks)
+                        if not s_key:
+                            continue
+                        stripped_map.setdefault(s_key, []).append(wf)
+
+                    # Stripping must remain collision-free internally!
+                    if any(len(v) != 1 for v in stripped_map.values()):
+                        continue
+
+                    bijective_pairs: List[Tuple[_ScannedFile, _ScannedFile]] = []
+                    for s_key, wf_list in stripped_map.items():
+                        pf_list = plain_by_key.get(s_key, [])
+                        if len(pf_list) == 1:
+                            bijective_pairs.append((wf_list[0], pf_list[0]))
+
+                    if len(bijective_pairs) >= max(3, math.ceil(0.75 * len(grp))):
+                        score_key = (len(bijective_pairs), k)
+                        if best_result is None or score_key > (best_result[0], best_result[1]):
+                            label = (
+                                f"Removed uniform {side_label} wrapper {wrapper_str!r} "
+                                f"({len(grp)}/{len(wrapped_side)} files)"
+                            )
+                            best_result = (len(bijective_pairs), k, bijective_pairs, label)
+                            # Keep wrapper string for metadata
+                            best_result_wrapper = wrapper_str
+        if best_result is None:
+            return None
+        return best_result[2], f"{best_result[3]}||{best_result_wrapper}"
+
+    # Try Target-wrapped first (e.g. McLiveboard_archives_ in Target), then Source-wrapped
+    res_t = _try_direction(cand_t, cand_s, "Target")
+    if res_t:
+        pairs_list, meta_label = res_t
+        desc_text, wrapper_tok = meta_label.split("||", 1)
+        for tf, sf in pairs_list:
+            matches.append((sf, tf, wrapper_tok, desc_text))
+        return matches
+
+    res_s = _try_direction(cand_s, cand_t, "Source")
+    if res_s:
+        pairs_list, meta_label = res_s
+        desc_text, wrapper_tok = meta_label.split("||", 1)
+        for sf, tf in pairs_list:
+            matches.append((sf, tf, wrapper_tok, desc_text))
+    return matches
+
+
+def discover_directory_pairs_detailed(
     src_dir: str,
     tgt_dir: str,
     extra_prefixes: Sequence[str] = (),
-) -> Tuple[List[FolderPairProposal], List[str], List[str]]:
+    environment_aliases: Sequence[str] = (),
+) -> Dict[str, Any]:
     """
-    Deterministic 5-pass file pairing between `src_dir` and `tgt_dir`:
-      Pass 1: Exact filename match (1.00)
-      Pass 2: Extension/compression-normalized basename match (0.97)
-      Pass 3: Trailing extract-timestamp-stripped stem match (0.94)
-      Pass 4: Configured/default prefix & suffix normalization (0.91)
-      Pass 5: Conservative token-boundary similarity -> `NEEDS_REVIEW` suggestions ONLY (never auto-paired!)
-
-    Ambiguous multi-file collisions in Passes 1-4 are also placed in `NEEDS_REVIEW` with candidate alternatives.
+    Deterministic multi-level recursive folder pairing:
+      Level 1 (Passes 1-4): Exact / normalized / timestamp-stripped / prefix+env-alias canonical match (0.91..1.00)
+      Level 2: Structural identity — matching relative subdirectory+stem (0.90) & side-wide uniform folder wrappers (0.89)
+      Level 3 (Pass 5): Conservative token similarity suggestions ONLY -> `NEEDS_REVIEW` (`included=False`)
+    Never pairs ambiguously or by alphabetical/positional order.
     """
     if not os.path.isdir(src_dir):
         raise FileNotFoundError(f"Source directory not found: {src_dir}")
     if not os.path.isdir(tgt_dir):
         raise FileNotFoundError(f"Target directory not found: {tgt_dir}")
 
-    src_files = sorted(
-        f for f in os.listdir(src_dir) if is_candidate_data_file(os.path.join(src_dir, f))
-    )
-    tgt_files = sorted(
-        f for f in os.listdir(tgt_dir) if is_candidate_data_file(os.path.join(tgt_dir, f))
+    effective_envs = _derive_effective_env_aliases(src_dir, tgt_dir, environment_aliases)
+    eff_custom_prefixes = sorted(
+        {p_clean for p_clean in (_collapse_separators(p) for p in extra_prefixes) if p_clean}
     )
 
-    src_meta = {f: extract_file_stems(f, extra_prefixes) for f in src_files}
-    tgt_meta = {f: extract_file_stems(f, extra_prefixes) for f in tgt_files}
+    src_entries, unsupported_s = _scan_directory_tree(src_dir, extra_prefixes, effective_envs)
+    tgt_entries, unsupported_t = _scan_directory_tree(tgt_dir, extra_prefixes, effective_envs)
 
-    unpaired_s = set(src_files)
-    unpaired_t = set(tgt_files)
+    src_by_rel = {e.rel_path: e for e in src_entries}
+    tgt_by_rel = {e.rel_path: e for e in tgt_entries}
+
+    unpaired_s: Set[str] = set(src_by_rel.keys())
+    unpaired_t: Set[str] = set(tgt_by_rel.keys())
     proposals: List[FolderPairProposal] = []
-    ambiguous_seen_src: Set[str] = set()
+    ambiguous_src: Set[str] = set()
+    ambiguous_tgt: Set[str] = set()
+    conflict_reasons: Dict[str, str] = {}
 
-    pass_specs = [
-        (0, 1.00, "EXACT_FILENAME", "Exact filename match"),
-        (1, 0.97, "NORMALIZED_BASENAME", "Normalized basename match (ignoring format/compression extension)"),
-        (2, 0.94, "TIMESTAMP_STRIPPED", "Matched after stripping trailing extract timestamp"),
-        (3, 0.91, "AFFIX_AND_TIMESTAMP_STRIPPED", "Matched after stripping known migration prefix/suffix and timestamp"),
-    ]
+    def _slot_val(entry: _ScannedFile, kind: str, include_rel_dir: bool) -> str:
+        if kind == "exact":
+            val = entry.info.exact_lower
+        elif kind == "base":
+            val = entry.info.base_stem
+        elif kind == "ts":
+            val = entry.info.ts_stripped_stem
+        else:
+            val = entry.info.canonical_key
+        if not val:
+            return ""
+        return f"{entry.rel_dir_key}/{val}" if (include_rel_dir and entry.rel_dir_key) else val
 
-    for slot_idx, conf, rule_id, rule_desc in pass_specs:
+    # Detect if either side contains nested directories so structural path disambiguation runs first
+    has_subdirs = any(e.rel_dir_key for e in src_entries) or any(e.rel_dir_key for e in tgt_entries)
+
+    pass_specs: List[Tuple[str, bool, float, str, str]] = []
+    if has_subdirs:
+        pass_specs.append(("exact", True, 1.00, "EXACT_PATH_AND_FILENAME", "Exact relative path & filename match"))
+        pass_specs.append(("canonical", True, 0.90, "STRUCTURAL_PATH_IDENTITY", "Matched relative directory structure & normalized dataset name"))
+    pass_specs.extend([
+        ("exact", False, 1.00, "EXACT_FILENAME", "Exact filename match"),
+        ("base", False, 0.97, "NORMALIZED_BASENAME", "Normalized basename match (ignoring format, compression, separators)"),
+        ("ts", False, 0.94, "TIMESTAMP_STRIPPED", "Matched after stripping extraction timestamps/UUIDs"),
+        ("canonical", False, 0.91, "AFFIX_AND_TIMESTAMP_STRIPPED", "Matched after stripping configured prefixes, suffixes, env aliases, and timestamps"),
+    ])
+
+    for kind, use_rel_dir, conf, rule_id, rule_desc in pass_specs:
         s_buckets: Dict[str, List[str]] = {}
         t_buckets: Dict[str, List[str]] = {}
-        for f in sorted(unpaired_s):
-            s_buckets.setdefault(src_meta[f][slot_idx], []).append(f)
-        for f in sorted(unpaired_t):
-            t_buckets.setdefault(tgt_meta[f][slot_idx], []).append(f)
+        for r_path in sorted(unpaired_s):
+            k = _slot_val(src_by_rel[r_path], kind, use_rel_dir)
+            if k:
+                s_buckets.setdefault(k, []).append(r_path)
+        for r_path in sorted(unpaired_t):
+            k = _slot_val(tgt_by_rel[r_path], kind, use_rel_dir)
+            if k:
+                t_buckets.setdefault(k, []).append(r_path)
 
         for key in sorted(s_buckets.keys()):
-            if not key:
-                continue
             s_list = s_buckets[key]
             t_list = t_buckets.get(key, [])
             if len(s_list) == 1 and len(t_list) == 1:
-                sf, tf = s_list[0], t_list[0]
-                raw_feed = src_meta[sf][3] or src_meta[sf][2] or os.path.splitext(sf)[0]
-                feed_title = "_".join(part.capitalize() if not part.isupper() else part for part in raw_feed.split("_"))
-                proposals.append(FolderPairProposal(
-                    pair_id=f"pair_{len(proposals) + 1:02d}",
-                    feed_name=feed_title or raw_feed,
-                    source_path=os.path.abspath(os.path.join(src_dir, sf)),
-                    target_path=os.path.abspath(os.path.join(tgt_dir, tf)),
-                    source_name=sf,
-                    target_name=tf,
-                    confidence=conf,
-                    rule=rule_id,
-                    reason=f"{rule_desc} (stem={key!r})",
-                    status="AUTO_PAIRED",
-                    included=True,
-                    alternatives=[],
-                ))
-                unpaired_s.remove(sf)
-                unpaired_t.remove(tf)
+                sf = src_by_rel[s_list[0]]
+                tf = tgt_by_rel[t_list[0]]
+                proposals.append(
+                    _make_auto_proposal(
+                        len(proposals) + 1,
+                        sf,
+                        tf,
+                        conf=conf,
+                        rule_id=rule_id,
+                        reason=f"{rule_desc} (key={sf.info.canonical_key!r})",
+                    )
+                )
+                unpaired_s.remove(sf.rel_path)
+                unpaired_t.remove(tf.rel_path)
             elif len(s_list) >= 1 and len(t_list) >= 1 and (len(s_list) > 1 or len(t_list) > 1):
-                # Record collision so Pass 5 surfaces explicit NEEDS_REVIEW alternatives instead of silent auto-pair
-                for sf in s_list:
-                    if sf in ambiguous_seen_src:
+                for sr in s_list:
+                    if sr in ambiguous_src:
                         continue
-                    ambiguous_seen_src.add(sf)
+                    ambiguous_src.add(sr)
+                    sf = src_by_rel[sr]
+                    conflict_reasons[sf.abs_path] = (
+                        f"Duplicate/ambiguous normalized key {sf.info.canonical_key!r}: "
+                        f"{len(s_list)} source vs {len(t_list)} target candidate(s)"
+                    )
                     alts = [
-                        {"target_name": tf, "target_path": os.path.abspath(os.path.join(tgt_dir, tf)), "confidence": 0.55}
-                        for tf in t_list
+                        {
+                            "target_name": tgt_by_rel[tr].name,
+                            "target_path": tgt_by_rel[tr].abs_path,
+                            "confidence": 0.55,
+                        }
+                        for tr in t_list
                     ]
                     proposals.append(FolderPairProposal(
                         pair_id=f"review_{len(proposals) + 1:02d}",
-                        feed_name=src_meta[sf][3] or os.path.splitext(sf)[0],
-                        source_path=os.path.abspath(os.path.join(src_dir, sf)),
-                        target_path=os.path.abspath(os.path.join(tgt_dir, t_list[0])),
-                        source_name=sf,
-                        target_name=t_list[0],
+                        feed_name=_format_feed_name(sf.info.canonical_key, sf.name),
+                        source_path=sf.abs_path,
+                        target_path=tgt_by_rel[t_list[0]].abs_path,
+                        source_name=sf.name,
+                        target_name=tgt_by_rel[t_list[0]].name,
                         confidence=0.55,
                         rule="AMBIGUOUS_STEM_COLLISION",
                         reason=(
@@ -316,56 +729,221 @@ def propose_directory_pairs(
                         status="NEEDS_REVIEW",
                         included=False,
                         alternatives=alts,
+                        normalized_source_key=sf.info.canonical_key,
+                        normalized_target_key=tgt_by_rel[t_list[0]].info.canonical_key,
+                        source_rel_path=sf.rel_path,
+                        target_rel_path=tgt_by_rel[t_list[0]].rel_path,
                     ))
+                for tr in t_list:
+                    ambiguous_tgt.add(tr)
+                    tf = tgt_by_rel[tr]
+                    conflict_reasons[tf.abs_path] = (
+                        f"Duplicate/ambiguous normalized key {tf.info.canonical_key!r}: "
+                        f"{len(s_list)} source vs {len(t_list)} target candidate(s)"
+                    )
 
-    # Pass 5: Token-boundary similarity for SUGGESTIONS ONLY (`NEEDS_REVIEW`, never `AUTO_PAIRED`!)
-    for sf in sorted(unpaired_s):
-        if sf in ambiguous_seen_src:
+    # Detect single-side duplicate canonical filenames among remaining unpaired files
+    rem_s_canon: Dict[str, List[_ScannedFile]] = {}
+    for sr in sorted(unpaired_s):
+        e = src_by_rel[sr]
+        rem_s_canon.setdefault(e.info.canonical_key, []).append(e)
+    for k, grp in rem_s_canon.items():
+        if len(grp) > 1:
+            for e in grp:
+                conflict_reasons.setdefault(
+                    e.abs_path, f"Duplicate normalized source filename ({k!r})"
+                )
+    rem_t_canon: Dict[str, List[_ScannedFile]] = {}
+    for tr in sorted(unpaired_t):
+        e = tgt_by_rel[tr]
+        rem_t_canon.setdefault(e.info.canonical_key, []).append(e)
+    for k, grp in rem_t_canon.items():
+        if len(grp) > 1:
+            for e in grp:
+                conflict_reasons.setdefault(
+                    e.abs_path, f"Duplicate normalized target filename ({k!r})"
+                )
+
+    # Level 2B: Side-wide uniform folder wrapper discovery (strictly bijective >=75% & >=3 files)
+    if unpaired_s and unpaired_t:
+        rem_s_objs = [src_by_rel[r] for r in sorted(unpaired_s)]
+        rem_t_objs = [tgt_by_rel[r] for r in sorted(unpaired_t)]
+        structural_hits = _discover_uniform_folder_wrappers(
+            rem_s_objs, rem_t_objs, ambiguous_src, ambiguous_tgt
+        )
+        for sf, tf, wrapper_tok, desc_text in structural_hits:
+            if sf.rel_path not in unpaired_s or tf.rel_path not in unpaired_t:
+                continue
+            unwrapped_s = sf.info.canonical_key
+            unwrapped_t = tf.info.canonical_key
+            if unwrapped_t.startswith(wrapper_tok + "_"):
+                unwrapped_t = unwrapped_t[len(wrapper_tok) + 1:].strip("_")
+            elif unwrapped_t.endswith("_" + wrapper_tok):
+                unwrapped_t = unwrapped_t[: -(len(wrapper_tok) + 1)].strip("_")
+            if unwrapped_s.startswith(wrapper_tok + "_"):
+                unwrapped_s = unwrapped_s[len(wrapper_tok) + 1:].strip("_")
+            elif unwrapped_s.endswith("_" + wrapper_tok):
+                unwrapped_s = unwrapped_s[: -(len(wrapper_tok) + 1)].strip("_")
+
+            prop = _make_auto_proposal(
+                len(proposals) + 1,
+                sf,
+                tf,
+                conf=0.89,
+                rule_id="STRUCTURAL_FOLDER_WRAPPER",
+                reason=f"{desc_text}; exact normalized key={unwrapped_s!r}",
+                removed_prefixes=[wrapper_tok],
+            )
+            prop.normalized_source_key = unwrapped_s
+            prop.normalized_target_key = unwrapped_t
+            prop.feed_name = _format_feed_name(unwrapped_s, sf.name)
+            proposals.append(prop)
+            unpaired_s.remove(sf.rel_path)
+            unpaired_t.remove(tf.rel_path)
+
+    # Level 3: Conservative token-boundary similarity suggestions ONLY (`NEEDS_REVIEW`, never `AUTO_PAIRED`)
+    for sr in sorted(unpaired_s):
+        if sr in ambiguous_src:
             continue
-        s_tokens = _tokenize_stem(src_meta[sf][3])
+        sf = src_by_rel[sr]
+        s_affix = sf.info.canonical_key
+        s_tokens = _tokenize_stem(s_affix)
         if not s_tokens:
             continue
-        scored_t: List[Tuple[float, str]] = []
-        for tf in sorted(unpaired_t):
-            t_tokens = _tokenize_stem(tgt_meta[tf][3])
+        scored_t: List[Tuple[float, _ScannedFile, str]] = []
+        for tr in sorted(unpaired_t):
+            tf = tgt_by_rel[tr]
+            t_affix = tf.info.canonical_key
+            t_tokens = _tokenize_stem(t_affix)
             if not t_tokens:
                 continue
             inter = len(s_tokens & t_tokens)
             union = len(s_tokens | t_tokens)
             if inter > 0 and union > 0:
                 jaccard = inter / union
+                suffix_match = (
+                    (len(s_affix) >= 4 and t_affix.endswith("_" + s_affix))
+                    or (len(t_affix) >= 4 and s_affix.endswith("_" + t_affix))
+                )
                 if jaccard >= 0.50:
-                    scored_t.append((round(0.40 + 0.35 * jaccard, 2), tf))
+                    conf = round(min(0.84, (0.50 + 0.38 * jaccard) if suffix_match else (0.40 + 0.35 * jaccard)), 2)
+                    note = (
+                        f"Core dataset stem {s_affix!r} matched after stripping extract ID/timestamp and differing prefix; operator confirmation required"
+                        if suffix_match
+                        else "Token-boundary similarity suggestion only; fuzzy matches never auto-pair without operator review"
+                    )
+                    scored_t.append((conf, tf, note))
         if scored_t:
-            scored_t.sort(key=lambda x: (-x[0], x[1]))
-            top_conf, top_tf = scored_t[0]
+            scored_t.sort(key=lambda x: (-x[0], x[1].rel_path))
+            top_conf, top_tf, top_note = scored_t[0]
             alts = [
-                {"target_name": tf, "target_path": os.path.abspath(os.path.join(tgt_dir, tf)), "confidence": sc}
-                for sc, tf in scored_t[:4]
+                {"target_name": tf.name, "target_path": tf.abs_path, "confidence": sc}
+                for sc, tf, _ in scored_t[:4]
             ]
             proposals.append(FolderPairProposal(
                 pair_id=f"review_{len(proposals) + 1:02d}",
-                feed_name=src_meta[sf][3] or os.path.splitext(sf)[0],
-                source_path=os.path.abspath(os.path.join(src_dir, sf)),
-                target_path=os.path.abspath(os.path.join(tgt_dir, top_tf)),
-                source_name=sf,
-                target_name=top_tf,
+                feed_name=_format_feed_name(sf.info.canonical_key, sf.name),
+                source_path=sf.abs_path,
+                target_path=top_tf.abs_path,
+                source_name=sf.name,
+                target_name=top_tf.name,
                 confidence=top_conf,
                 rule="TOKEN_SIMILARITY_SUGGESTION",
-                reason="Token-boundary similarity suggestion only; fuzzy matches never auto-pair without operator review",
+                reason=top_note,
                 status="NEEDS_REVIEW",
                 included=False,
                 alternatives=alts,
+                normalized_source_key=sf.info.canonical_key,
+                normalized_target_key=top_tf.info.canonical_key,
+                source_rel_path=sf.rel_path,
+                target_rel_path=top_tf.rel_path,
+                removed_prefixes=list(sf.info.removed_prefixes),
+                removed_env_aliases=list(sf.info.removed_env_aliases),
             ))
+            conflict_reasons.setdefault(
+                sf.abs_path,
+                f"Different filename prefix/structure (closest candidate: {top_tf.name}; requires confirmation)",
+            )
 
-    proposals.sort(key=lambda p: (0 if p.status == "AUTO_PAIRED" else 1, p.feed_name.lower(), p.source_name.lower()))
+    proposals.sort(key=lambda p: (0 if p.status == "AUTO_PAIRED" else 1, p.feed_name.casefold(), p.source_name.casefold()))
     for idx, p in enumerate(proposals, 1):
         p.pair_id = f"pair_{idx:02d}"
 
-    # Unpaired lists include files that were not AUTO_PAIRED
-    orphan_src = [os.path.abspath(os.path.join(src_dir, f)) for f in sorted(unpaired_s)]
-    orphan_tgt = [os.path.abspath(os.path.join(tgt_dir, f)) for f in sorted(unpaired_t)]
-    return proposals, orphan_src, orphan_tgt
+    orphan_src = [src_by_rel[r].abs_path for r in sorted(unpaired_s)]
+    orphan_tgt = [tgt_by_rel[r].abs_path for r in sorted(unpaired_t)]
+
+    unmatched_reasons: Dict[str, str] = {}
+    for sr in sorted(unpaired_s):
+        sf = src_by_rel[sr]
+        unmatched_reasons[sf.abs_path] = conflict_reasons.get(
+            sf.abs_path,
+            f"No matching target filename (normalized key={sf.info.canonical_key!r})",
+        )
+    for tr in sorted(unpaired_t):
+        tf = tgt_by_rel[tr]
+        unmatched_reasons[tf.abs_path] = conflict_reasons.get(
+            tf.abs_path,
+            f"No matching source filename (normalized key={tf.info.canonical_key!r})",
+        )
+
+    src_files_payload = [
+        {
+            "name": e.name,
+            "path": e.abs_path,
+            "rel_path": e.rel_path,
+            "size_bytes": e.size_bytes,
+            "normalized_key": e.info.canonical_key,
+            "removed_prefixes": e.info.removed_prefixes,
+            "removed_env_aliases": e.info.removed_env_aliases,
+            "unmatched_reason": unmatched_reasons.get(e.abs_path),
+        }
+        for e in src_entries
+    ]
+    tgt_files_payload = [
+        {
+            "name": e.name,
+            "path": e.abs_path,
+            "rel_path": e.rel_path,
+            "size_bytes": e.size_bytes,
+            "normalized_key": e.info.canonical_key,
+            "removed_prefixes": e.info.removed_prefixes,
+            "removed_env_aliases": e.info.removed_env_aliases,
+            "unmatched_reason": unmatched_reasons.get(e.abs_path),
+        }
+        for e in tgt_entries
+    ]
+
+    return {
+        "proposals": proposals,
+        "orphan_src": orphan_src,
+        "orphan_tgt": orphan_tgt,
+        "source_files": src_files_payload,
+        "target_files": tgt_files_payload,
+        "unsupported_source": unsupported_s,
+        "unsupported_target": unsupported_t,
+        "unmatched_reasons": unmatched_reasons,
+        "effective_normalization": {
+            "default_prefixes": [p.rstrip("_") for p in DEFAULT_KNOWN_PREFIXES],
+            "custom_prefixes": eff_custom_prefixes,
+            "environment_aliases": effective_envs,
+        },
+    }
+
+
+def propose_directory_pairs(
+    src_dir: str,
+    tgt_dir: str,
+    extra_prefixes: Sequence[str] = (),
+    environment_aliases: Sequence[str] = (),
+) -> Tuple[List[FolderPairProposal], List[str], List[str]]:
+    """
+    Deterministic multi-level folder file pairing between `src_dir` and `tgt_dir`.
+    Backward-compatible tuple return: `(proposals, orphan_src, orphan_tgt)`.
+    """
+    details = discover_directory_pairs_detailed(
+        src_dir, tgt_dir, extra_prefixes, environment_aliases
+    )
+    return details["proposals"], details["orphan_src"], details["orphan_tgt"]
 
 
 def pair_directory_files(
@@ -1471,7 +2049,10 @@ def run_bulk_batch_detailed(
                     "elapsed_seconds": round(time.perf_counter() - t0, 3),
                     "note": f"Launched {worker_count} parallel workers",
                 })
-            pool = concurrent.futures.ProcessPoolExecutor(max_workers=worker_count)
+            pool = concurrent.futures.ProcessPoolExecutor(
+                max_workers=worker_count,
+                mp_context=multiprocessing.get_context("spawn"),
+            )
             try:
                 future_map = {pool.submit(_parallel_pair_worker, item): item for item in prepared}
                 completed_count = 0
@@ -1715,7 +2296,9 @@ def run(cfg: Config) -> int:
 
         # 3. Folder-to-Folder Bulk Pairing (when both are directories and NOT --merge-shards)
         if os.path.isdir(cfg.path_a) and os.path.isdir(cfg.path_b) and not cfg.merge_shards:
-            proposals, orphan_s, orphan_t = propose_directory_pairs(cfg.path_a, cfg.path_b, cfg.pair_prefixes)
+            proposals, orphan_s, orphan_t = propose_directory_pairs(
+                cfg.path_a, cfg.path_b, cfg.pair_prefixes, cfg.environment_aliases
+            )
             auto_jobs = [
                 replace(cfg, path_a=p.source_path, path_b=p.target_path, feed_name=p.feed_name)
                 for p in proposals

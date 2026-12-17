@@ -3,11 +3,238 @@
 @tailwind utilities;
 
 @layer base {
+  /* ========================================================================
+     RECONFORGE x DONEZO ENTERPRISE DESIGN TOKENS
+     Default Light: Crisp Enterprise Emerald Bento | Dark: Deep-Pine Forest
+     ======================================================================== */
+  :root {
+    --rf-bg: #ECEEEF;
+    --rf-shell: #F5F6F7;
+    --rf-surface: #FFFFFF;
+    --rf-surface-strong: #FFFFFF;
+    --rf-surface-muted: #F5F6F7;
+    --rf-surface-code: #F8FAFC;
+    --rf-pill: rgba(23, 37, 29, 0.05);
+    --rf-pill-hover: rgba(23, 37, 29, 0.085);
+    --rf-pill-thumb: #FFFFFF;
+    --rf-pill-shadow: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+
+    --rf-border: rgba(15, 23, 42, 0.065);
+    --rf-border-strong: rgba(15, 23, 42, 0.14);
+
+    --rf-text: #17251D;
+    --rf-text-secondary: #5B665F;
+    --rf-text-muted: #858F88;
+
+    /* Donezo Emerald & Deep-Pine Palette */
+    --rf-accent: #1B7A43;
+    --rf-pine: #14532D;
+    --rf-forest: #071D11;
+    --rf-mint: #5AC48B;
+    --rf-mint-surface: #E8F8EF;
+    --rf-accent-secondary: #14532D;
+    --rf-emerald: #1B7A43;
+    --rf-marigold: #B45309;
+    --rf-vermilion: #B91C1C;
+    --rf-orchid: #14532D;
+
+    --rf-hatch-a: rgba(23, 37, 29, 0.055);
+    --rf-hatch-b: rgba(255, 255, 255, 0.0);
+
+    --rf-shadow-ceramic:
+      0 1px 2px rgba(15, 23, 42, 0.03),
+      0 10px 26px -12px rgba(15, 23, 42, 0.075);
+
+    --rf-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --rf-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
+    color-scheme: light;
+  }
+
+  /* Optional Light Finish variant (preserves Theme/Finish test compatibility) */
+  :root[data-finish="botanical"]:not(.dark) {
+    --rf-bg: #E7ECE8;
+    --rf-shell: #F3F6F4;
+    --rf-surface: #FFFFFF;
+    --rf-surface-strong: #FFFFFF;
+    --rf-surface-muted: #EDF3EE;
+    --rf-surface-code: #F5F9F6;
+    --rf-pill: rgba(20, 83, 45, 0.06);
+    --rf-pill-hover: rgba(20, 83, 45, 0.105);
+    --rf-accent: #1B7A43;
+    --rf-emerald: #1B7A43;
+  }
+
+  /* Deep-Pine Night Dark Mode */
+  .dark {
+    --rf-bg: #07110B;
+    --rf-shell: #0B1710;
+    --rf-surface: #112117;
+    --rf-surface-strong: #15291D;
+    --rf-surface-muted: #0E1D14;
+    --rf-surface-code: #08130D;
+    --rf-pill: rgba(232, 248, 239, 0.07);
+    --rf-pill-hover: rgba(232, 248, 239, 0.12);
+    --rf-pill-thumb: #1B3626;
+    --rf-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(90, 196, 139, 0.16);
+
+    --rf-border: rgba(90, 196, 139, 0.12);
+    --rf-border-strong: rgba(90, 196, 139, 0.24);
+
+    --rf-text: #EDF5F0;
+    --rf-text-secondary: #A9BCB1;
+    --rf-text-muted: #7B9184;
+
+    --rf-accent: #34D399;
+    --rf-pine: #1B7A43;
+    --rf-forest: #05130B;
+    --rf-mint: #5AC48B;
+    --rf-mint-surface: rgba(27, 122, 67, 0.22);
+    --rf-accent-secondary: #5AC48B;
+    --rf-emerald: #34D399;
+    --rf-marigold: #FBBF24;
+    --rf-vermilion: #F87171;
+    --rf-orchid: #5AC48B;
+
+    --rf-hatch-a: rgba(90, 196, 139, 0.12);
+    --rf-hatch-b: rgba(7, 29, 17, 0.0);
+
+    --rf-shadow-ceramic:
+      0 2px 6px rgba(0, 0, 0, 0.36),
+      0 14px 32px -12px rgba(0, 0, 0, 0.55);
+    color-scheme: dark;
+  }
+
   body {
+    background-color: var(--rf-bg);
+    color: var(--rf-text);
+    font-family: theme("fontFamily.sans");
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.25s var(--rf-spring), color 0.2s ease;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: theme("fontFamily.display");
+    letter-spacing: -0.02em;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--rf-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Crisp 20px Bento Cards (preserving `.rf-ceramic` class name across existing views) */
+  .rf-ceramic {
+    background: var(--rf-surface);
+    border: 1px solid var(--rf-border);
+    box-shadow: var(--rf-shadow-ceramic);
+    transition: transform 0.22s var(--rf-spring), border-color 0.2s ease, box-shadow 0.25s var(--rf-spring), background-color 0.25s ease;
+  }
+
+  .rf-ceramic-strong {
+    background: var(--rf-surface-strong);
+    border: 1px solid var(--rf-border);
+    box-shadow: var(--rf-shadow-ceramic);
+    transition: transform 0.22s var(--rf-spring), border-color 0.2s ease, box-shadow 0.25s var(--rf-spring), background-color 0.25s ease;
+  }
+
+  .rf-card-interactive:hover {
+    transform: translateY(-2px);
+    border-color: var(--rf-border-strong);
+    box-shadow: 0 12px 30px -12px rgba(20, 83, 45, 0.14);
+  }
+
+  .rf-ceramic-sub {
+    background: var(--rf-surface-muted);
+    border: 1px solid var(--rf-border);
+  }
+
+  .rf-hero-gradient {
+    background: linear-gradient(135deg, #1F7A46 0%, #14532D 54%, #0C361E 100%);
+    color: #FFFFFF;
+  }
+
+  .rf-forest-card {
+    background: #071D11;
+    color: #ECFDF5;
+    border: 1px solid rgba(90, 196, 139, 0.22);
+    box-shadow: 0 14px 34px -14px rgba(7, 29, 17, 0.55);
+  }
+
+  .rf-hatch {
+    background-image: repeating-linear-gradient(
+      45deg,
+      var(--rf-hatch-a) 0px,
+      var(--rf-hatch-a) 5px,
+      var(--rf-hatch-b) 5px,
+      var(--rf-hatch-b) 10px
+    );
+  }
+
+  .rf-pill-track {
+    background: var(--rf-pill);
+    border: 1px solid var(--rf-border);
+    border-radius: 9999px;
+    padding: 3px;
+  }
+
+  .rf-btn-primary {
+    background: linear-gradient(135deg, #1F7A46 0%, #14532D 100%);
+    color: #ffffff;
+    box-shadow: 0 6px 16px -6px rgba(20, 83, 45, 0.55);
+    transition: transform 0.18s var(--rf-spring), filter 0.18s ease, box-shadow 0.22s var(--rf-spring);
+  }
+  .rf-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+  }
+  .rf-btn-primary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* Smooth accordion expand using CSS grid-template-rows */
+  .rf-expand-body {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.28s var(--rf-spring), opacity 0.2s ease;
+  }
+  .rf-expand-body.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .rf-expand-inner {
+    overflow: hidden;
+  }
+
+  /* Restrained scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--rf-border-strong);
+    border-radius: 9999px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

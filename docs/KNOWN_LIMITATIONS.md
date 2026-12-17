@@ -6,7 +6,7 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 
 - ReconForge supports single-user loopback mode (`local_loopback`, enforcing TCP loopback peer IP) and fail-closed token authentication (`RECONFORGE_AUTH_MODE=token` with optional read-only `RECONFORGE_READONLY_TOKEN` RBAC), but does not provide built-in TLS termination or multi-tenant user/storage isolation. Any network-accessible deployment must terminate TLS in front of ReconForge.
 - `Dockerfile` defaults to `RECONFORGE_AUTH_MODE=token` and `RECONFORGE_AUTH_AUTO_INIT=0`, failing closed on startup if `docker run -p 8000:8000` is invoked without supplying `RECONFORGE_AUTH_TOKEN`. Supported local Compose (`127.0.0.1:8000:8000`) auto-initializes `/app/data/.reconforge_token`.
-- Docker build and Compose lifecycle gates were runtime-verified on Linux (`ubuntu-latest`) in GitHub Actions Run `49077893057` (`e0566b5`); the local Windows workstation still has no Docker/Podman/nerdctl or WSL installed for local container execution.
+- Docker build and Compose lifecycle gates (`[1/7]`–`[7/7]` dev Compose and `[8/8]` hardened prod Compose `docker-compose.prod.yml`) were runtime-verified on Linux (`ubuntu-latest`) in GitHub Actions Run `49084848308` (`a15d241`); the local Windows workstation still has no Docker/Podman/nerdctl or WSL installed for local container execution.
 - Clean provisioning on a completely empty Windows workstation has not been repeated during this session; verified existing `.venv` and checksum-verified Node `24.24.0` were used.
 - Online backup/restore (`cli.py --backup` / `--restore`) and forced Uvicorn process-kill WAL recovery have been verified; OS-level hardware power loss, disk-full error handling, and physical storage corruption remain outside automated test coverage.
 
@@ -25,7 +25,7 @@ These are current, evidence-based constraints. See [VERIFICATION.md](VERIFICATIO
 
 ## Performance and correctness scope
 
-- Fresh reproducible performance evidence covers synthetic ten-column CSV workloads up to 2,500,000 configured rows per side (~4.99M total rows) on one Windows host (5.95 GB RAM, `2GB` DuckDB limit). It does not establish latency across arbitrary wide schemas, non-CSV formats at extreme scale, or non-Windows hardware.
+- Fresh reproducible performance evidence covers synthetic ten-column CSV workloads up to 2,500,000 configured rows per side (~4.99M total rows) on one Windows host (5.95 GB RAM, `2GB` DuckDB limit), plus `35`-column wide-schema constrained-memory (`192MB`) concurrency/spill tests in `test_capacity_and_failure.py`. It does not establish latency across arbitrary ultra-wide schemas at extreme scale or production bare-metal hardware.
 - Drift classifications are statistical and advisory, not proof of an upstream cause.
 - The HTML audit artifact is a local report with hashes and fingerprints, not a cryptographically signed certificate.
 - PII masking does not prevent sensitive values from appearing in the original input data or in other operator-controlled copies.

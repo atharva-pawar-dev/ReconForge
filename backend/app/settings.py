@@ -43,6 +43,9 @@ class AppSettings:
     auth_auto_init: bool = field(default_factory=lambda: os.environ.get("RECONFORGE_AUTH_AUTO_INIT", "0") == "1")
     session_ttl_seconds: int = field(default_factory=lambda: max(300, int(os.environ.get("RECONFORGE_SESSION_TTL_SECONDS", "28800"))))
     trust_proxy_headers: bool = field(default_factory=lambda: os.environ.get("RECONFORGE_TRUST_PROXY_HEADERS", "0") == "1")
+    max_request_bytes: int = field(default_factory=lambda: max(4096, int(os.environ.get("RECONFORGE_MAX_REQUEST_BYTES", str(2 * 1024 * 1024)))))
+    min_free_disk_mb: int = field(default_factory=lambda: max(0, int(os.environ.get("RECONFORGE_MIN_FREE_DISK_MB", "100"))))
+    log_format: str = field(default_factory=lambda: os.environ.get("RECONFORGE_LOG_FORMAT", "text").strip().lower())
 
     allowed_origins: List[str] = field(default_factory=lambda: [
         "http://127.0.0.1:8000",

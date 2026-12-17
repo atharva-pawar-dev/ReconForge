@@ -64,13 +64,13 @@ def parse_memory_limit_bytes(mem_str: str) -> int:
     if val <= 0 or not math.isfinite(val):
         raise ConfigurationError(f"memory_limit must be > 0; got {mem_str!r}.")
     bytes_val = int(val * _MEM_UNITS[unit])
-    if bytes_val < 16 * 1024 * 1024:
-        raise ConfigurationError(f"memory_limit={mem_str!r} is too small (minimum 16MB).")
+    if bytes_val < 128 * 1024 * 1024:
+        raise ConfigurationError(f"memory_limit={mem_str!r} is too small (minimum 128MB).")
     return bytes_val
 
 
 def format_memory_limit_bytes(num_bytes: int) -> str:
-    mb = max(32, num_bytes // (1024 * 1024))
+    mb = max(128, num_bytes // (1024 * 1024))
     return f"{mb}MB"
 
 
@@ -152,6 +152,7 @@ class Config:
     merge_shards: bool = False
     parallel_jobs: int = 1
     pair_prefixes: List[str] = field(default_factory=list)
+    environment_aliases: List[str] = field(default_factory=list)
     manifest_path: Optional[str] = None
     batch_jobs: List[Dict[str, Any]] = field(default_factory=lambda: list(DEFAULT_BATCH_JOBS))
 
@@ -183,6 +184,7 @@ class Config:
         self.ignore_patterns = [str(p).strip().upper() for p in self.ignore_patterns if str(p).strip()]
         self.include_columns = [str(c).strip().upper() for c in self.include_columns if str(c).strip()]
         self.pair_prefixes = [str(p).strip().lower() for p in self.pair_prefixes if str(p).strip()]
+        self.environment_aliases = [str(e).strip().lower() for e in self.environment_aliases if str(e).strip()]
         self.pii_mask_columns = [str(c).strip().upper() for c in self.pii_mask_columns if str(c).strip()]
 
         if isinstance(self.col_map, str):
@@ -330,6 +332,7 @@ class Config:
             "merge_shards": self.merge_shards,
             "parallel_jobs": self.parallel_jobs,
             "pair_prefixes": list(self.pair_prefixes),
+            "environment_aliases": list(self.environment_aliases),
             "manifest_path": self.manifest_path,
             "pii_mask_enabled": self.pii_mask_enabled,
             "pii_mask_columns": list(self.pii_mask_columns),

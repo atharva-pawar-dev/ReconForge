@@ -1,0 +1,48 @@
+# Hardened single-workspace production Docker Compose profile for ReconForge v2.0.
+# Intended for private-network or VM deployment behind an operator-managed TLS reverse proxy.
+services:
+  reconforge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: reconforge-prod
+    # Loopback-only binding: terminate TLS externally on the host or private proxy before forwarding.
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      HOME: "/tmp"
+      RECONFORGE_HOST: "0.0.0.0"
+      RECONFORGE_PORT: "8000"
+      RECONFORGE_AUTH_MODE: "token"
+      RECONFORGE_AUTH_TOKEN: "${RECONFORGE_AUTH_TOKEN:?Set a strong >=24-char RECONFORGE_AUTH_TOKEN}"
+      RECONFORGE_READONLY_TOKEN: "${RECONFORGE_READONLY_TOKEN:-}"
+      RECONFORGE_AUTH_AUTO_INIT: "0"
+      RECONFORGE_DATA_ROOT: "/app/data"
+      RECONFORGE_RUNS_ROOT: "/app/runs"
+      RECONFORGE_MAX_CONCURRENT_RUNS: "${RECONFORGE_MAX_CONCURRENT_RUNS:-2}"
+      RECONFORGE_WORKER_MEMORY: "${RECONFORGE_WORKER_MEMORY:-2GB}"
+      RECONFORGE_MIN_FREE_DISK_MB: "${RECONFORGE_MIN_FREE_DISK_MB:-256}"
+      RECONFORGE_TRUST_PROXY_HEADERS: "${RECONFORGE_TRUST_PROXY_HEADERS:-0}"
+      RECONFORGE_ALLOWED_HOSTS: "${RECONFORGE_ALLOWED_HOSTS:-127.0.0.1,localhost}"
+      RECONFORGE_ALLOWED_ORIGINS: "${RECONFORGE_ALLOWED_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000}"
+      RECONFORGE_LOG_FORMAT: "json"
+    volumes:
+      - reconforge_prod_data:/app/data
+      - reconforge_prod_runs:/app/runs
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+      - /app/logs:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: "4g"
+    cpus: "2.0"
+    pids_limit: 256
+    stop_grace_period: 25s
+    restart: unless-stopped
+
+volumes:
+  reconforge_prod_data:
+  reconforge_prod_runs:

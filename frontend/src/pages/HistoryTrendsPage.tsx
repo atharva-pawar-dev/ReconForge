@@ -1,17 +1,27 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowUpRight, GitCompare, RefreshCw, TrendingUp } from "lucide-react";
+import { ArrowUpRight, GitCompare, RefreshCw, RotateCcw, TrendingUp } from "lucide-react";
 import { apiClient } from "../api/client";
 import type { RunComparisonResponse, RunRecord } from "../api/types";
 import { StatusBadge } from "../components/StatusBadge";
 
 interface HistoryTrendsPageProps {
   onOpenRun: (runId: string) => void;
+  onRedoRun?: (runId: string) => void;
+  refreshToken?: number;
+  initialFilter?: { outcome?: string; status?: string; token?: number } | null;
 }
 
-export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun }) => {
+export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({
+  onOpenRun,
+  onRedoRun,
+  refreshToken = 0,
+  initialFilter = null,
+}) => {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [total, setTotal] = useState(0);
-  const [outcomeFilter, setOutcomeFilter] = useState("");
+  const [outcomeFilter, setOutcomeFilter] = useState(() => initialFilter?.outcome ?? "");
+  const [statusFilter, setStatusFilter] = useState(() => initialFilter?.status ?? "");
+  const [modeFilter, setModeFilter] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -21,12 +31,24 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
   const [comparing, setComparing] = useState(false);
   const [cmpError, setCmpError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!initialFilter) return;
+    setOutcomeFilter(initialFilter.outcome ?? "");
+    setStatusFilter(initialFilter.status ?? "");
+  }, [initialFilter]);
+
+  useEffect(() => {
+    if (!refreshToken) return;
+    void loadRuns();
+  }, [refreshToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const loadRuns = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiClient.listRuns({
         limit: 100,
         outcome: outcomeFilter || undefined,
+        status: statusFilter || undefined,
         search: search.trim() || undefined,
       });
       setRuns(res.items);
@@ -38,7 +60,7 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
     } finally {
       setLoading(false);
     }
-  }, [outcomeFilter, search, baselineId, candidateId]);
+  }, [outcomeFilter, statusFilter, search, baselineId, candidateId]);
 
   useEffect(() => {
     void loadRuns();
@@ -67,10 +89,10 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
   return (
     <div className="space-y-5" data-testid="history-trends-page">
       {/* Persisted Match-Rate Trend Chart */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2 dark:border-slate-800 dark:bg-slate-900">
+      <div className="rf-ceramic rounded-2xl p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <TrendingUp className="h-4 w-4 text-sky-600" />
+            <TrendingUp className="h-4 w-4 text-[#1B7A43] dark:text-emerald-400" />
             <h2 className="text-sm font-bold">UAT Unique-Key Match-Rate Trend</h2>
           </div>
           <span className="text-[11px] font-mono text-slate-500">
@@ -114,8 +136,8 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
               {trendPoints.length > 1 && (
                 <polyline
                   fill="none"
-                  stroke="#0284c7"
-                  strokeWidth="2.2"
+                  stroke="#1B7A43"
+                  strokeWidth="2.4"
                   points={trendPoints
                     .map((pt, idx) => {
                       const x = 65 + (idx / Math.max(trendPoints.length - 1, 1)) * 610;
@@ -142,7 +164,7 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
                       cx={x}
                       cy={y}
                       r={5}
-                      className={pt.outcome === "PASS" ? "fill-emerald-500" : "fill-sky-600"}
+                      className={pt.outcome === "PASS" ? "fill-[#1B7A43] dark:fill-emerald-400" : "fill-[#14532D] dark:fill-emerald-600"}
                     />
                     <text
                       x={x}
@@ -215,7 +237,7 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
             type="button"
             disabled={!baselineId || !candidateId || comparing}
             onClick={() => void handleCompare()}
-            className="rounded bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            className="rf-btn-primary rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
           >
             {comparing ? "Comparing Key Sets..." : "Compare Runs"}
           </button>
@@ -267,22 +289,48 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
       </div>
 
       {/* Persisted Run History Table */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+      <div className="rf-ceramic rounded-[20px] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold">Persisted Run History ({total})</h3>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <input
               type="text"
               placeholder="Search run name or ID..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2.5 py-1 text-[var(--rf-text)]"
             />
+            <select
+              aria-label="Filter history by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2 py-1 text-[var(--rf-text)]"
+            >
+              <option value="">All States</option>
+              <option value="RUNNING">RUNNING</option>
+              <option value="QUEUED">QUEUED</option>
+              <option value="SUCCEEDED">SUCCEEDED</option>
+              <option value="FAILED">FAILED</option>
+              <option value="INTERRUPTED">INTERRUPTED</option>
+              <option value="CANCELLED">CANCELLED</option>
+            </select>
+            <select
+              aria-label="Filter history by mode"
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+              className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2 py-1 text-[var(--rf-text)]"
+            >
+              <option value="">All Modes</option>
+              <option value="single">SINGLE</option>
+              <option value="folder">FOLDER</option>
+              <option value="manifest">MANIFEST</option>
+              <option value="shards">SHARDS</option>
+            </select>
             <select
               aria-label="Filter history by outcome"
               value={outcomeFilter}
               onChange={(e) => setOutcomeFilter(e.target.value)}
-              className="rounded border border-slate-300 bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[var(--rf-border-strong)] bg-[var(--rf-surface-code)] px-2 py-1 text-[var(--rf-text)]"
             >
               <option value="">All Outcomes</option>
               <option value="PASS">PASS</option>
@@ -293,16 +341,16 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
             <button
               type="button"
               onClick={() => void loadRuns()}
-              className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--rf-border-strong)] px-3 py-1 hover:bg-[var(--rf-pill)]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded border border-slate-200 dark:border-slate-800">
+        <div className="overflow-x-auto rounded-2xl border border-[var(--rf-border)]">
           <table className="w-full text-left text-xs" data-testid="history-runs-table">
-            <thead className="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            <thead className="bg-[var(--rf-surface-muted)] text-[var(--rf-text-secondary)]">
               <tr>
                 <th className="px-3 py-2">Run Label / ID</th>
                 <th className="px-3 py-2">Mode</th>
@@ -314,19 +362,28 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {runs.length === 0 ? (
+            <tbody className="divide-y divide-[var(--rf-border)]">
+              {runs.filter((r) => !modeFilter || r.mode === modeFilter).length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-slate-500">
+                  <td colSpan={8} className="p-6 text-center text-[var(--rf-text-muted)]">
                     No persisted runs match current filters.
                   </td>
                 </tr>
               ) : (
-                runs.map((r) => (
-                  <tr key={r.run_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                runs
+                  .filter((r) => !modeFilter || r.mode === modeFilter)
+                  .map((r) => (
+                  <tr key={r.run_id} className="hover:bg-[var(--rf-surface-muted)]/60">
                     <td className="px-3 py-2">
                       <div className="font-semibold">{r.name}</div>
-                      <code className="text-[10px] text-slate-500">{r.run_id}</code>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <code className="text-[10px] text-[var(--rf-text-muted)]">{r.run_id}</code>
+                        {r.rerun_of_run_id && (
+                          <span className="rounded bg-[var(--rf-mint-surface)] px-1.5 py-0.5 text-[9px] font-mono font-semibold text-[#14532D] dark:text-emerald-300">
+                            Rerun of {r.rerun_of_run_id}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-2 uppercase font-mono text-[11px]">{r.mode}</td>
                     <td className="px-3 py-2">
@@ -345,13 +402,25 @@ export const HistoryTrendsPage: React.FC<HistoryTrendsPageProps> = ({ onOpenRun 
                       {r.elapsed_seconds.toFixed(2)}s
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onOpenRun(r.run_id)}
-                        className="inline-flex items-center gap-1 rounded border border-sky-600 px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50 dark:text-sky-300"
-                      >
-                        Open <ArrowUpRight className="h-3 w-3" />
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {onRedoRun && ["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"].includes(r.status) && (
+                          <button
+                            type="button"
+                            data-testid={`history-redo-${r.run_id}`}
+                            onClick={() => onRedoRun(r.run_id)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--rf-border-strong)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--rf-text)] hover:border-[#1B7A43] hover:text-[#1B7A43]"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Redo
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenRun(r.run_id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#1B7A43] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B7A43] hover:bg-[var(--rf-mint-surface)] dark:text-emerald-300"
+                        >
+                          Open <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))

@@ -106,7 +106,7 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
 
   return (
     <div className="space-y-4" data-testid="profiles-page">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <div className="rf-ceramic flex flex-wrap items-center justify-between gap-2 rounded-2xl p-4">
         <div>
           <h2 className="text-sm font-bold">Saved Reconciliation Profiles (.recon.json)</h2>
           <p className="text-xs text-slate-500">
@@ -244,7 +244,7 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
             <button
               type="submit"
               data-testid="profile-form-save"
-              className="rounded bg-sky-600 px-3.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+              className="rf-btn-primary rounded-full px-4 py-1 text-xs font-semibold"
             >
               Save Profile
             </button>
@@ -257,45 +257,55 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
           No saved profiles yet. Create a profile here or save rules directly from Rule Studio.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
           {profiles.map((p) => (
             <div
               key={p.profile_id}
               data-testid={`profile-card-${p.name}`}
-              className="rounded-lg border border-slate-200 bg-white p-4 space-y-2.5 dark:border-slate-800 dark:bg-slate-900"
+              className="rf-ceramic rounded-[20px] p-4 space-y-2.5"
             >
               <div className="flex items-start justify-between">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-bold">{p.name}</span>
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-slate-800">
+                    <span className="text-sm font-bold text-[var(--rf-text)]">{p.name}</span>
+                    <span className="rounded-full bg-[var(--rf-mint-surface)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#1B7A43] dark:text-emerald-300">
                       v{p.version}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500">{p.description || "No description"}</p>
+                  <p className="text-xs text-[var(--rf-text-muted)]">{p.description || "No description"}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onApplyProfileToSetup(p)}
-                  className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+                  className="rf-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold"
                 >
                   <Check className="h-3.5 w-3.5" /> Apply to Job
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                <span className="rounded bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+              <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-[var(--rf-text-secondary)]">
+                <span className="rounded-full bg-[var(--rf-surface-muted)] px-2.5 py-0.5 border border-[var(--rf-border)]">
                   dup={p.rules.dup_mode}
                 </span>
-                <span className="rounded bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+                <span className="rounded-full bg-[var(--rf-surface-muted)] px-2.5 py-0.5 border border-[var(--rf-border)]">
                   abs={p.rules.abs_tol}, rel={p.rules.rel_tol}
                 </span>
-                <span className="rounded bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+                <span className="rounded-full bg-[var(--rf-surface-muted)] px-2.5 py-0.5 border border-[var(--rf-border)]">
                   dates={p.rules.normalize_dates ? p.rules.date_order : "raw"}
                 </span>
                 {p.rules.key_columns.length > 0 && (
-                  <span className="rounded bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+                  <span className="rounded-full bg-[var(--rf-surface-muted)] px-2.5 py-0.5 border border-[var(--rf-border)]">
                     keys={p.rules.key_columns.join("+")}
+                  </span>
+                )}
+                {(p.rules.pair_prefixes?.length ?? 0) > 0 && (
+                  <span className="rounded-full bg-[var(--rf-mint-surface)] px-2.5 py-0.5 text-[#14532D] dark:text-emerald-300">
+                    prefixes={p.rules.pair_prefixes.join(",")}
+                  </span>
+                )}
+                {(p.rules.environment_aliases?.length ?? 0) > 0 && (
+                  <span className="rounded-full bg-[var(--rf-mint-surface)] px-2.5 py-0.5 text-[#14532D] dark:text-emerald-300">
+                    env={p.rules.environment_aliases.join(",")}
                   </span>
                 )}
               </div>
@@ -320,7 +330,7 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
                   <a
                     href={`/api/profiles/${encodeURIComponent(p.profile_id)}/export`}
                     download={`${p.profile_id}.recon.json`}
-                    className="inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
+                    className="inline-flex items-center gap-1 text-[#1B7A43] hover:underline dark:text-emerald-400"
                   >
                     <Download className="h-3.5 w-3.5" /> Export
                   </a>

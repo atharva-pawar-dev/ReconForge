@@ -9,10 +9,10 @@ import duckdb
 from backend.recon_engine import (
     Config,
     create_input_view,
+    discover_directory_pairs_detailed,
     discover_primary_keys,
     inspect_file_or_shards,
     load_manifest_jobs,
-    propose_directory_pairs,
 )
 from backend.recon_engine.reconcile import materialize_normalized_from_view
 
@@ -101,8 +101,8 @@ class InspectService:
             if not req.source_path or not req.target_path:
                 raise ValueError("Both source_path and target_path are required for single/shards inspection.")
             is_shards = req.mode == "shards"
-            s_clean = str(self._fs.validate_allowed_path(req.source_path, allow_glob=is_shards))
-            t_clean = str(self._fs.validate_allowed_path(req.target_path, allow_glob=is_shards))
+            s_clean = self._fs.validate_input_spec(req.source_path, allow_shards=is_shards)
+            t_clean = self._fs.validate_input_spec(req.target_path, allow_shards=is_shards)
 
             s_meta = inspect_file_or_shards(
                 s_clean,
@@ -129,10 +129,28 @@ class InspectService:
                 raise ValueError("Both source_path and target_path directories are required for folder inspection.")
             s_dir = str(self._fs.validate_allowed_path(req.source_path, allow_glob=False))
             t_dir = str(self._fs.validate_allowed_path(req.target_path, allow_glob=False))
-            proposals, orphan_s, orphan_t = propose_directory_pairs(s_dir, t_dir, req.pair_prefixes)
+
+            details = discover_directory_pairs_detailed(
+                s_dir,
+                t_dir,
+                req.pair_prefixes,
+                req.environment_aliases,
+            )
+            source_files: List[Dict[str, Any]] = details["source_files"]
+            target_files: List[Dict[str, Any]] = details["target_files"]
+            for fitem in source_files:
+                self._fs.validate_allowed_path(fitem["path"], allow_glob=False)
+            for fitem in target_files:
+                self._fs.validate_allowed_path(fitem["path"], allow_glob=False)
+
+            proposals = details["proposals"]
+            orphan_s = details["orphan_src"]
+            orphan_t = details["orphan_tgt"]
 
             enriched_proposals = []
             for p in proposals:
+                self._fs.validate_allowed_path(p.source_path, allow_glob=False)
+                self._fs.validate_allowed_path(p.target_path, allow_glob=False)
                 pd = p.to_dict()
                 try:
                     si = inspect_file_or_shards(p.source_path, preview_limit=3)
@@ -145,15 +163,63 @@ class InspectService:
                     pd["inspect_warning"] = str(exc)
                 enriched_proposals.append(pd)
 
+            auto_count = sum(1 for p in proposals if p.status == "AUTO_PAIRED")
+            review_count = sum(1 for p in proposals if p.status == "NEEDS_REVIEW")
+            ambiguous_count = sum(
+                1 for p in proposals if p.status == "NEEDS_REVIEW" and p.rule == "AMBIGUOUS_STEM_COLLISION"
+            )
+            n_src = len(source_files)
+            n_tgt = len(target_files)
+            if not source_files and not target_files:
+                diag = "Neither the Source nor Target folder contains supported data files (.csv, .tsv, .psv, .xlsx, .parquet, .jsonl)."
+            elif not source_files or not target_files:
+                diag = (
+                    f"{n_src} source file(s) and {n_tgt} target file(s) discovered. "
+                    "Both directories need supported data files to form pairs."
+                )
+            elif auto_count > 0 and review_count == 0 and not orphan_s and not orphan_t:
+                diag = (
+                    f"{n_src} source files and {n_tgt} target files discovered. "
+                    f"All {auto_count} pairs matched successfully."
+                )
+            elif auto_count > 0:
+                tail = (
+                    f". {review_count} pair(s) need your review."
+                    if review_count
+                    else f"; {len(orphan_s)} source / {len(orphan_t)} target file(s) unmatched."
+                )
+                diag = (
+                    f"{n_src} source files and {n_tgt} target files discovered. "
+                    f"{auto_count} pair(s) matched automatically{tail}"
+                )
+            elif review_count > 0:
+                diag = (
+                    f"{n_src} source files and {n_tgt} target files discovered. "
+                    f"0 matched automatically and {review_count} pair(s) need your review — confirm suggestions or adjust Target mappings in the manual 1-to-1 selector."
+                )
+            else:
+                diag = (
+                    f"{n_src} source files and {n_tgt} target files discovered, but no reliable matches were found. "
+                    "Use the manual 1-to-1 selector below or review filename differences, prefixes, and environment aliases."
+                )
+
             return {
                 "mode": "folder",
                 "source_dir": s_dir,
                 "target_dir": t_dir,
                 "proposals": enriched_proposals,
+                "source_files": source_files,
+                "target_files": target_files,
                 "unpaired_source": orphan_s,
                 "unpaired_target": orphan_t,
-                "auto_paired_count": sum(1 for p in proposals if p.status == "AUTO_PAIRED"),
-                "needs_review_count": sum(1 for p in proposals if p.status == "NEEDS_REVIEW"),
+                "unsupported_source": details["unsupported_source"],
+                "unsupported_target": details["unsupported_target"],
+                "unmatched_reasons": details["unmatched_reasons"],
+                "effective_normalization": details["effective_normalization"],
+                "auto_paired_count": auto_count,
+                "needs_review_count": review_count,
+                "ambiguous_count": ambiguous_count,
+                "diagnostic_summary": diag,
             }
 
         if req.mode == "manifest":
@@ -164,8 +230,8 @@ class InspectService:
             job_previews = []
             for idx, j in enumerate(jobs, 1):
                 # Validate resolved paths inside manifest against filesystem allowlist too!
-                self._fs.validate_allowed_path(j.path_a, allow_glob=j.merge_shards)
-                self._fs.validate_allowed_path(j.path_b, allow_glob=j.merge_shards)
+                self._fs.validate_input_spec(j.path_a, allow_shards=j.merge_shards)
+                self._fs.validate_input_spec(j.path_b, allow_shards=j.merge_shards)
                 job_previews.append({
                     "index": idx,
                     "feed_name": j.feed_name,

@@ -157,6 +157,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--data-root", help="override ReconForge data root for --backup/--restore (default: RECONFORGE_DATA_ROOT or ./data)")
     ap.add_argument("--runs-root", help="override ReconForge runs root for --backup/--restore (default: RECONFORGE_RUNS_ROOT or ./runs)")
     ap.add_argument("--force", action="store_true", help="allow --restore to overwrite existing data/runs state")
+    ap.add_argument("--encrypt", action="store_true", help="encrypt --backup archive via OpenSSL AES-256 + HMAC-SHA256 using --passphrase-env")
+    ap.add_argument("--passphrase-env", default="RECONFORGE_BACKUP_PASSPHRASE", help="environment variable holding backup encryption/decryption passphrase")
     return ap
 
 
@@ -188,10 +190,26 @@ def main(
                 raise ConfigurationError("Pass either --backup or --restore, not both.")
             data_root = Path(a.data_root or os.environ.get("RECONFORGE_DATA_ROOT") or "data")
             runs_root = Path(a.runs_root or os.environ.get("RECONFORGE_RUNS_ROOT") or "runs")
+            env_pass = os.environ.get(a.passphrase_env) or None
             if a.backup:
-                report = create_backup(Path(a.backup), data_root=data_root, runs_root=runs_root)
+                if a.encrypt and not env_pass:
+                    raise ConfigurationError(
+                        f"--encrypt was set, but environment variable {a.passphrase_env!r} is empty or unset."
+                    )
+                report = create_backup(
+                    Path(a.backup),
+                    data_root=data_root,
+                    runs_root=runs_root,
+                    passphrase=env_pass if a.encrypt else None,
+                )
             else:
-                report = restore_backup(Path(a.restore), data_root=data_root, runs_root=runs_root, force=bool(a.force))
+                report = restore_backup(
+                    Path(a.restore),
+                    data_root=data_root,
+                    runs_root=runs_root,
+                    force=bool(a.force),
+                    passphrase=env_pass,
+                )
             print(json.dumps(report, indent=2))
             return 0
 
