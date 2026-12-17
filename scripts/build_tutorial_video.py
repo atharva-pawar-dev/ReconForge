@@ -312,6 +312,50 @@ def resolve_ffprobe(ffmpeg_path: Path) -> Path:
     return ffmpeg_path
 
 
+def select_h264_video_codec_args(ffmpeg_path: Path) -> list[str]:
+    """Select an available H.264 video encoder supported by the host FFmpeg binary (libx264, h264_mf, or libopenh264)."""
+    override = os.environ.get("FFMPEG_VCODEC", "").strip().lower()
+    res = subprocess.run(
+        [str(ffmpeg_path), "-hide_banner", "-encoders"],
+        capture_output=True,
+        text=True,
+    )
+    encoders_txt = f"{res.stdout}\n{res.stderr}".lower()
+
+    if override == "h264_mf" or (not override and "libx264" not in encoders_txt and "h264_mf" in encoders_txt):
+        return [
+            "-c:v",
+            "h264_mf",
+            "-rate_control",
+            "quality",
+            "-quality",
+            "78",
+            "-scenario",
+            "archive",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if "libx264" in encoders_txt:
+        return [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if "libopenh264" in encoders_txt:
+        return [
+            "-c:v",
+            "libopenh264",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    raise RuntimeError(f"No supported H.264 encoder (libx264, h264_mf, libopenh264) found in {ffmpeg_path}.")
+
+
 def format_vtt_ts(seconds: float) -> str:
     ms_total = max(0, int(round(seconds * 1000)))
     hh, rem = divmod(ms_total, 3_600_000)
@@ -1087,6 +1131,7 @@ def assemble_chapter_segments_with_ffmpeg(
     chapters_meta: list[dict[str, Any]] = []
     vtt_cues: list[dict[str, Any]] = []
     cumulative_sec = 0.0
+    video_codec_args = select_h264_video_codec_args(ffmpeg_path)
 
     for item in validated_audio:
         cid = item["id"]
@@ -1113,30 +1158,6 @@ def assemble_chapter_segments_with_ffmpeg(
             f"highpass=f=70,acompressor=threshold=-20dB:ratio=2.0:attack=20:release=220,"
             f"loudnorm=I=-16:TP=-1.5:LRA=11,apad"
         )
-
-        video_codec_args = [
-            "-c:v",
-            "h264_mf",
-            "-rate_control",
-            "quality",
-            "-quality",
-            "78",
-            "-scenario",
-            "archive",
-            "-pix_fmt",
-            "yuv420p",
-        ]
-        if "libx264" in os.environ.get("FFMPEG_VCODEC", ""):
-            video_codec_args = [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "22",
-                "-pix_fmt",
-                "yuv420p",
-            ]
 
         cmd = [
             str(ffmpeg_path),

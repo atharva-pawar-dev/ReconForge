@@ -219,6 +219,7 @@ def test_ffmpeg_1x_30fps_assembly_and_ffprobe_verification(tmp_path: Path) -> No
     assert len(recs) == 18
 
     clip_mp4 = tmp_path / "clip.mp4"
+    vcodec_args = btv.select_h264_video_codec_args(ffmpeg)
     subprocess.run(
         [
             str(ffmpeg),
@@ -227,10 +228,7 @@ def test_ffmpeg_1x_30fps_assembly_and_ffprobe_verification(tmp_path: Path) -> No
             "lavfi",
             "-i",
             "color=c=0x14532d:s=1280x720:r=30:d=4",
-            "-c:v",
-            "h264_mf",
-            "-pix_fmt",
-            "yuv420p",
+            *vcodec_args,
             str(clip_mp4),
         ],
         check=True,

@@ -151,6 +151,32 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Install FFmpeg and FFprobe for tutorial media tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Verify media tooling
+        run: |
+          python - <<'PY'
+          import shutil
+          import subprocess
+          for executable in ("ffmpeg", "ffprobe"):
+              path = shutil.which(executable)
+              if not path:
+                  raise SystemExit(f"Required CI executable is missing: {executable}")
+              print(f"{executable}: {path}")
+          encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True)
+          for required in ("libx264", "aac"):
+              if required not in encoders:
+                  raise SystemExit(f"Required FFmpeg encoder is missing on CI: {required}")
+          print("Verified FFmpeg H.264 (libx264) and AAC encoders available.")
+          PY
+
       - name: Install hash-locked Python environment
         run: |
           python -m venv .venv
