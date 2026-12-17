@@ -342,6 +342,15 @@ test("Sections 5, 17, 18, 19: Application Information, Brand Logo, Native Picker
   await page.getByTestId("theme-option-light").click();
 
   // Native Windows picker UI bridge verification (mocked Win32 endpoint response so OS modal doesn't block headless browser)
+  await page.route("**/api/health", async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    await route.fulfill({
+      response: resp,
+      json: { ...json, native_picker_available: true },
+    });
+  });
+  await page.reload();
   await page.getByTestId("nav-setup").click();
   await page.getByTestId("mode-single").click();
   let pickCount = 0;

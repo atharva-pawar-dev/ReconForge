@@ -5,6 +5,7 @@ import concurrent.futures
 import csv
 import datetime as dt
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -2048,7 +2049,10 @@ def run_bulk_batch_detailed(
                     "elapsed_seconds": round(time.perf_counter() - t0, 3),
                     "note": f"Launched {worker_count} parallel workers",
                 })
-            pool = concurrent.futures.ProcessPoolExecutor(max_workers=worker_count)
+            pool = concurrent.futures.ProcessPoolExecutor(
+                max_workers=worker_count,
+                mp_context=multiprocessing.get_context("spawn"),
+            )
             try:
                 future_map = {pool.submit(_parallel_pair_worker, item): item for item in prepared}
                 completed_count = 0

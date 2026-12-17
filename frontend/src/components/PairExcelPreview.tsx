@@ -852,6 +852,10 @@ export const PairExcelPreview: React.FC<PairExcelPreviewProps> = ({
                   onClick={() => {
                     if (sh.name !== "Reconciliation Report") {
                       setViewMode("workbook");
+                      setOnlyFailures(false);
+                      setStatusFilter("");
+                      setSearchInput("");
+                      setAppliedSearch("");
                     }
                     if (sh.name === activeSheet) return;
                     setActiveSheet(sh.name);
